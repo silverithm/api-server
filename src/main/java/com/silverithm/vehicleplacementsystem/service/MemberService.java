@@ -603,7 +603,8 @@ public class MemberService {
             member.setStatus(Member.MemberStatus.valueOf(updateDTO.getStatus().toUpperCase()));
         }
         if (updateDTO.getDepartment() != null) {
-            member.setDepartment(updateDTO.getDepartment());
+            // 빈 문자열은 '직책 기준(자동)'으로 되돌린다는 뜻 — 팀을 직책에서 정한다
+            member.setDepartment(updateDTO.getDepartment().isBlank() ? null : updateDTO.getDepartment().trim());
         }
         if (updateDTO.getPosition() != null) {
             member.setPosition(updateDTO.getPosition());

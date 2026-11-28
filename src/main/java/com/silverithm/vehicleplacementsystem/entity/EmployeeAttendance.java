@@ -48,6 +48,20 @@ public class EmployeeAttendance {
     @Column(length = 500)
     private String note;
 
+    /** QR | MANUAL — 어떻게 찍혔는가 */
+    @Column(name = "check_in_method", length = 10)
+    private String checkInMethod;
+
+    @Column(name = "check_out_method", length = 10)
+    private String checkOutMethod;
+
+    /** QR로 찍은 순간 센터와의 거리(m) */
+    @Column(name = "check_in_distance_m")
+    private Integer checkInDistanceM;
+
+    @Column(name = "check_out_distance_m")
+    private Integer checkOutDistanceM;
+
     @CreatedDate
     private LocalDateTime createdAt;
 
@@ -75,5 +89,20 @@ public class EmployeeAttendance {
 
     public void updateNote(String note) {
         this.note = note;
+    }
+
+    public void recordCheckIn(LocalTime time, String method, Integer distanceM) {
+        this.checkInTime = time;
+        this.checkInMethod = method;
+        this.checkInDistanceM = distanceM;
+        if (this.status == null || this.status == AttendanceStatus.ABSENT) {
+            this.status = AttendanceStatus.PRESENT;
+        }
+    }
+
+    public void recordCheckOut(LocalTime time, String method, Integer distanceM) {
+        this.checkOutTime = time;
+        this.checkOutMethod = method;
+        this.checkOutDistanceM = distanceM;
     }
 }

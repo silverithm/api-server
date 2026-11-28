@@ -15,4 +15,8 @@ public interface EmployeeAttendanceRepository extends JpaRepository<EmployeeAtte
     long countByCompanyIdAndDateAndStatus(Long companyId, LocalDate date, AttendanceStatus status);
 
     Optional<EmployeeAttendance> findByMemberIdAndDate(Long memberId, LocalDate date);
+
+    List<EmployeeAttendance> findByMemberIdAndDateBetweenOrderByDateAsc(Long memberId, LocalDate from, LocalDate to);
+
+    List<EmployeeAttendance> findByCompanyIdAndDateBetween(Long companyId, LocalDate from, LocalDate to);
 }

@@ -1,6 +1,8 @@
 package com.silverithm.vehicleplacementsystem.controller;
 
 import com.silverithm.vehicleplacementsystem.dto.*;
+import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto;
+import com.silverithm.vehicleplacementsystem.service.AttendanceQrService;
 import com.silverithm.vehicleplacementsystem.service.AttendanceService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -17,6 +19,49 @@ import java.util.Map;
 public class AttendanceController {
 
     private final AttendanceService attendanceService;
+    private final AttendanceQrService attendanceQrService;
+
+    // ==================== QR 출퇴근 (기관은 토큰에서 정한다) ====================
+
+    @GetMapping("/site")
+    public ResponseEntity<AttendanceQrDto.SiteView> getSite() {
+        return ResponseEntity.ok(attendanceQrService.getSite());
+    }
+
+    @PutMapping("/site")
+    public ResponseEntity<AttendanceQrDto.SiteView> updateSite(@RequestBody AttendanceQrDto.SiteInput input) {
+        return ResponseEntity.ok(attendanceQrService.updateSite(input));
+    }
+
+    @PostMapping("/site/qr/reissue")
+    public ResponseEntity<AttendanceQrDto.SiteView> reissueQr() {
+        return ResponseEntity.ok(attendanceQrService.reissueQr());
+    }
+
+    @PostMapping("/qr-check")
+    public ResponseEntity<AttendanceQrDto.QrCheckResponse> qrCheck(@RequestBody AttendanceQrDto.QrCheckRequest request) {
+        return ResponseEntity.ok(attendanceQrService.qrCheck(request));
+    }
+
+    @GetMapping("/me")
+    public ResponseEntity<AttendanceQrDto.MyRecords> myRecords(@RequestParam(required = false) String month) {
+        return ResponseEntity.ok(attendanceQrService.myRecords(month));
+    }
+
+    @GetMapping("/daily")
+    public ResponseEntity<AttendanceQrDto.Daily> daily(@RequestParam(required = false) String date) {
+        return ResponseEntity.ok(attendanceQrService.daily(date));
+    }
+
+    @GetMapping("/monthly")
+    public ResponseEntity<AttendanceQrDto.Monthly> monthly(@RequestParam(required = false) String month) {
+        return ResponseEntity.ok(attendanceQrService.monthly(month));
+    }
+
+    @PutMapping("/records")
+    public ResponseEntity<AttendanceQrDto.RecordView> saveRecord(@RequestBody AttendanceQrDto.RecordInput input) {
+        return ResponseEntity.ok(attendanceQrService.saveRecord(input));
+    }
 
     // ==================== 직원 출석 ====================
 

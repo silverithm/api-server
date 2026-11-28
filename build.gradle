@@ -66,6 +66,8 @@ dependencies {
     annotationProcessor "jakarta.persistence:jakarta.persistence-api"
 
     implementation 'org.springframework.boot:spring-boot-starter-cache'
+    // QR 출퇴근 포스터용 QR 코드 (SVG는 BitMatrix에서 직접 그린다 - javase 불필요)
+    implementation 'com.google.zxing:core:3.5.3'
 
 
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
