@@ -440,6 +440,40 @@ class ChatTeamTaskTest {
         assertThat(chatMessageRepository.findById(sent.getId()).orElseThrow().getIsDeleted()).isTrue();
     }
 
+    @Test
+    @DisplayName("방을 지우면 그 방의 업무와 업무진행도의 짝 업무도 사라진다 — 다른 방 업무는 남는다")
+    void deleteRoomRemovesTasks() {
+        send("김사무", "@요양팀 목욕 확인");
+        send("김사무", "@사무팀 서류");
+        Long otherRoomId = new TransactionTemplate(txManager).execute(s -> {
+            Company company = companyRepository.findById(companyId).orElseThrow();
+            ChatRoom other = chatRoomRepository.save(ChatRoom.builder().name("다른방").company(company)
+                    .createdBy("x").createdByName("x").status(ChatRoom.ChatRoomStatus.ACTIVE).build());
+            chatParticipantRepository.save(ChatParticipant.builder().chatRoom(other).userId(id.get("김사무"))
+                    .memberId(Long.valueOf(id.get("김사무"))).userName("김사무").isActive(true).build());
+            chatParticipantRepository.save(ChatParticipant.builder().chatRoom(other).userId(id.get("박요양"))
+                    .memberId(Long.valueOf(id.get("박요양"))).userName("박요양").isActive(true).build());
+            return other.getId();
+        });
+        chatService.sendMessage(otherRoomId, ChatMessageCreateRequest.builder().senderId(id.get("김사무"))
+                .senderName("김사무").type("TEXT").content("@요양팀 다른 방").clientMessageId("o1").build());
+        assertThat(taskRepository.count()).isEqualTo(3);
+
+        // 방 삭제는 관리자만 — 사용자 이름으로 관리자임을 확인한다
+        new TransactionTemplate(txManager).executeWithoutResult(s -> {
+            Member admin = Member.builder().name("원장").username("admin-user").password("pw").email("adm@t.test")
+                    .role(Member.Role.ADMIN).status(Member.MemberStatus.ACTIVE)
+                    .company(companyRepository.findById(companyId).orElseThrow()).build();
+            ReflectionTestUtils.setField(admin, "createdAt", LocalDateTime.now());
+            memberRepository.save(admin);
+        });
+        new TransactionTemplate(txManager).executeWithoutResult(
+                s -> chatService.deleteChatRoom(roomId, "admin-user"));
+
+        assertThat(taskRepository.findAll()).hasSize(1).allSatisfy(t -> assertThat(t.getRoomId()).isEqualTo(otherRoomId));
+        assertThat(workTaskRepository.count()).isEqualTo(1);
+    }
+
     // ───────────── 목록·검색에도 task ─────────────
 
     @Test

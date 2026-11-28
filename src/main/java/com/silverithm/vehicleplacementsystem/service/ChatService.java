@@ -444,6 +444,10 @@ public class ChatService {
 
         room.delete();
         chatRoomRepository.save(room);
+        // 방을 지우면 그 방 글에 붙은 업무(와 업무진행도의 짝 업무)도 지운다
+        if (chatTaskService != null) {
+            chatTaskService.deleteForRoom(roomId);
+        }
     }
 
     // ==================== 참가자 관리 ====================

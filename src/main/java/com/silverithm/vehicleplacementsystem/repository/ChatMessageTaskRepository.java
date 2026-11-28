@@ -12,5 +12,7 @@ public interface ChatMessageTaskRepository extends JpaRepository<ChatMessageTask
 
     List<ChatMessageTask> findByMessageIdIn(Collection<Long> messageIds);
 
+    List<ChatMessageTask> findByRoomId(Long roomId);
+
     boolean existsByMessageId(Long messageId);
 }

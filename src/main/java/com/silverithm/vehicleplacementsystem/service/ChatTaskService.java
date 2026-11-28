@@ -178,6 +178,17 @@ public class ChatTaskService {
         });
     }
 
+    /** 방을 지우면 그 방의 업무와 업무진행도의 짝 업무도 함께 지운다 */
+    @Transactional
+    public void deleteForRoom(Long roomId) {
+        for (ChatMessageTask task : tasks.findByRoomId(roomId)) {
+            if (task.getWorkTaskId() != null) {
+                workTasks.deleteById(task.getWorkTaskId());
+            }
+            tasks.delete(task);
+        }
+    }
+
     // ───────────── 맡기 · 전달 · 완료 · 되돌리기 ─────────────
 
     private record Ctx(ChatMessage message, ChatMessageTask task, ChatParticipant caller) {
