@@ -42,10 +42,10 @@ public class NoticeAttachmentService {
 
     /** 관리자이거나 NOTICE_MANAGE 권한이 있는 직원만 올릴 수 있다 */
     @Transactional(readOnly = true)
-    public void requireCanManage() {
+    public WorkTaskAccess.Caller requireCanManage() {
         WorkTaskAccess.Caller caller = access.requireCaller();
         if (caller.admin()) {
-            return;
+            return caller;
         }
         boolean allowed = false;
         try {
@@ -58,6 +58,7 @@ public class NoticeAttachmentService {
         if (!allowed) {
             throw new CustomException("공지를 올릴 권한이 없어요", HttpStatus.FORBIDDEN);
         }
+        return caller;
     }
 
     public NoticeAttachmentDTO upload(UserDetails userDetails, MultipartFile file) throws IOException {

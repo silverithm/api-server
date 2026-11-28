@@ -50,6 +50,11 @@ public class NoticeService {
     public NoticeDTO createNotice(Long companyId, String authorId, String authorName,
                                    CreateNoticeRequestDTO request) {
         log.info("[Notice Service] 공지사항 생성: companyId={}, author={}", companyId, authorName);
+        // 관리자이거나 NOTICE_MANAGE 직원만, 자기 기관에만
+        if (!attachmentService.requireCanManage().companyId().equals(companyId)) {
+            throw new com.silverithm.vehicleplacementsystem.exception.CustomException(
+                    "다른 기관에는 공지를 올릴 수 없어요", org.springframework.http.HttpStatus.FORBIDDEN);
+        }
 
         Company company = companyRepository.findById(companyId)
                 .orElseThrow(() -> new RuntimeException("회사를 찾을 수 없습니다: " + companyId));
@@ -85,6 +90,7 @@ public class NoticeService {
     @Transactional
     public NoticeDTO updateNotice(Long noticeId, UpdateNoticeRequestDTO request) {
         log.info("[Notice Service] 공지사항 수정: id={}", noticeId);
+        attachmentService.requireCanManage();
 
         Notice notice = noticeRepository.findById(noticeId)
                 .orElseThrow(() -> new RuntimeException("공지사항을 찾을 수 없습니다: " + noticeId));
@@ -125,6 +131,7 @@ public class NoticeService {
     @Transactional
     public void deleteNotice(Long noticeId) {
         log.info("[Notice Service] 공지사항 삭제: id={}", noticeId);
+        attachmentService.requireCanManage();
 
         Notice notice = noticeRepository.findById(noticeId)
                 .orElseThrow(() -> new RuntimeException("공지사항을 찾을 수 없습니다: " + noticeId));

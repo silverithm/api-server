@@ -245,6 +245,8 @@ public class NoticeController {
                             "message", "공지사항이 삭제되었습니다."
                     ));
 
+        } catch (CustomException e) {
+            return ResponseEntity.status(e.getHttpStatus()).body(Map.of("error", e.getMessage()));
         } catch (Exception e) {
             log.error("[Notice API] 공지사항 삭제 오류:", e);
             return ResponseEntity.internalServerError()
