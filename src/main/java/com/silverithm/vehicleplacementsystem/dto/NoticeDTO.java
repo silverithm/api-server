@@ -8,6 +8,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Getter
 @Setter
@@ -28,6 +29,13 @@ public class NoticeDTO {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     private LocalDateTime publishedAt;
+    @Builder.Default
+    private List<NoticeAttachmentDTO> attachments = List.of();
+
+    public NoticeDTO withAttachments(List<NoticeAttachmentDTO> attachments) {
+        this.attachments = attachments == null ? List.of() : attachments;
+        return this;
+    }
 
     public static NoticeDTO fromEntity(Notice notice) {
         return NoticeDTO.builder()

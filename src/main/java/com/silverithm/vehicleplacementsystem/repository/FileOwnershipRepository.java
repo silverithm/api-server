@@ -66,6 +66,12 @@ public interface FileOwnershipRepository extends Repository<Company, Long> {
     boolean existsCompanySeal(@Param("companyId") Long companyId,
                               @Param("paths") Collection<String> paths);
 
+    /** 공지 첨부 */
+    @Query("SELECT COUNT(a) > 0 FROM NoticeAttachment a, Notice n "
+            + "WHERE a.noticeId = n.id AND n.company.id = :companyId AND a.fileUrl IN :paths")
+    boolean existsNoticeAttachment(@Param("companyId") Long companyId,
+                                   @Param("paths") Collection<String> paths);
+
     /** 회의록 자료 첨부 */
     @Query("SELECT COUNT(f) > 0 FROM MeetingMinutesAttachment f "
             + "WHERE f.meetingMinutes.company.id = :companyId AND f.fileUrl IN :paths")

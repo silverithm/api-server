@@ -1,6 +1,7 @@
 package com.silverithm.vehicleplacementsystem.dto;
 
 import jakarta.validation.constraints.Size;
+import java.util.List;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -25,4 +26,7 @@ public class UpdateNoticeRequestDTO {
     private Boolean isPinned;
 
     private String status; // DRAFT, PUBLISHED, ARCHIVED
+
+    /** 있으면 첨부를 통째로 바꾼다. 없으면(null) 그대로 둔다. */
+    private List<NoticeAttachmentDTO> attachments;
 }

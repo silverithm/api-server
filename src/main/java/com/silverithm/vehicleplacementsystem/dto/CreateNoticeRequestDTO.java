@@ -2,6 +2,7 @@ package com.silverithm.vehicleplacementsystem.dto;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import java.util.List;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -31,4 +32,7 @@ public class CreateNoticeRequestDTO {
 
     @Builder.Default
     private Boolean sendPushNotification = true;
+
+    /** 있으면 첨부를 통째로 바꾼다. 없으면(null) 그대로 둔다. */
+    private List<NoticeAttachmentDTO> attachments;
 }

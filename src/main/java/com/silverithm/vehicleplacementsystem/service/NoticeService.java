@@ -41,6 +41,7 @@ public class NoticeService {
     private final ProfilePhotoLookup profilePhotoLookup;
     private final NotificationService notificationService;
     private final ResourceScopeGuard resourceScopeGuard;
+    private final NoticeAttachmentService attachmentService;
 
     /**
      * 공지사항 생성
@@ -68,13 +69,14 @@ public class NoticeService {
 
         Notice saved = noticeRepository.save(notice);
         log.info("[Notice Service] 공지사항 저장 완료: id={}", saved.getId());
+        attachmentService.replaceIfPresent(saved.getId(), request.getAttachments());
 
         // FCM 알림 전송 (요청 시)
         if (Boolean.TRUE.equals(request.getSendPushNotification())) {
             sendNoticeNotificationToAllMembers(company, saved);
         }
 
-        return NoticeDTO.fromEntity(saved);
+        return withAttachments(NoticeDTO.fromEntity(saved));
     }
 
     /**
@@ -111,9 +113,10 @@ public class NoticeService {
         }
 
         Notice saved = noticeRepository.save(notice);
+        attachmentService.replaceIfPresent(saved.getId(), request.getAttachments());
         log.info("[Notice Service] 공지사항 수정 완료: id={}", saved.getId());
 
-        return NoticeDTO.fromEntity(saved);
+        return withAttachments(NoticeDTO.fromEntity(saved));
     }
 
     /**
@@ -129,6 +132,7 @@ public class NoticeService {
 
         noticeCommentRepository.deleteByNoticeId(noticeId);
         noticeReaderRepository.deleteByNoticeId(noticeId);
+        attachmentService.deleteAll(noticeId);
         noticeRepository.delete(notice);
         log.info("[Notice Service] 공지사항 삭제 완료: id={}", noticeId);
     }
@@ -144,7 +148,7 @@ public class NoticeService {
                 .orElseThrow(() -> new RuntimeException("공지사항을 찾을 수 없습니다: " + noticeId));
         resourceScopeGuard.requireSameCompany(notice.getCompany());
 
-        return NoticeDTO.fromEntity(notice);
+        return withAttachments(NoticeDTO.fromEntity(notice));
     }
 
     /**
@@ -161,7 +165,7 @@ public class NoticeService {
         notice.incrementViewCount();
         Notice saved = noticeRepository.save(notice);
 
-        return NoticeDTO.fromEntity(saved);
+        return withAttachments(NoticeDTO.fromEntity(saved));
     }
 
     /**
@@ -194,9 +198,7 @@ public class NoticeService {
         List<Notice> notices = noticeRepository.findByFilters(
                 companyId, noticeStatus, noticePriority, searchQuery, start, end);
 
-        return notices.stream()
-                .map(NoticeDTO::fromEntity)
-                .collect(Collectors.toList());
+        return withAttachments(notices);
     }
 
     /**
@@ -209,9 +211,7 @@ public class NoticeService {
         List<Notice> notices = noticeRepository.findByCompanyIdAndStatusOrderByIsPinnedDescPublishedAtDesc(
                 companyId, Notice.NoticeStatus.PUBLISHED);
 
-        return notices.stream()
-                .map(NoticeDTO::fromEntity)
-                .collect(Collectors.toList());
+        return withAttachments(notices);
     }
 
     /**
@@ -437,6 +437,19 @@ public class NoticeService {
         } catch (Exception e) {
             log.error("[Notice Service] 공지사항 알림 전송 중 오류: {}", e.getMessage());
         }
+    }
+
+    private NoticeDTO withAttachments(NoticeDTO dto) {
+        return dto.withAttachments(attachmentService.of(dto.getId()));
+    }
+
+    /** 목록은 공지마다 묻지 않고 첨부를 한 번에 모아 붙인다 */
+    private List<NoticeDTO> withAttachments(List<Notice> notices) {
+        Map<Long, List<com.silverithm.vehicleplacementsystem.dto.NoticeAttachmentDTO>> byNotice =
+                attachmentService.ofAll(notices.stream().map(Notice::getId).toList());
+        return notices.stream()
+                .map(n -> NoticeDTO.fromEntity(n).withAttachments(byNotice.get(n.getId())))
+                .collect(Collectors.toList());
     }
 
     private String truncateContent(String content, int maxLength) {

@@ -6,7 +6,13 @@ import com.silverithm.vehicleplacementsystem.dto.NoticeCommentRequestDTO;
 import com.silverithm.vehicleplacementsystem.dto.NoticeDTO;
 import com.silverithm.vehicleplacementsystem.dto.NoticeReaderDTO;
 import com.silverithm.vehicleplacementsystem.dto.UpdateNoticeRequestDTO;
+import com.silverithm.vehicleplacementsystem.dto.NoticeAttachmentDTO;
+import com.silverithm.vehicleplacementsystem.exception.CustomException;
+import com.silverithm.vehicleplacementsystem.service.NoticeAttachmentService;
 import com.silverithm.vehicleplacementsystem.service.NoticeService;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.web.multipart.MultipartFile;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
@@ -27,6 +33,26 @@ import java.util.Map;
 public class NoticeController {
 
     private final NoticeService noticeService;
+    private final NoticeAttachmentService noticeAttachmentService;
+
+    /**
+     * 공지 첨부 올리기 (관리자 또는 공지 관리 권한). 응답을 공지 등록·수정 본문의 attachments에 그대로 넣는다.
+     * 반드시 /{id} 보다 구체적인 고정 경로다.
+     */
+    @PostMapping("/attachments")
+    public ResponseEntity<?> uploadAttachment(@AuthenticationPrincipal UserDetails userDetails,
+                                              @RequestParam("file") MultipartFile file) {
+        try {
+            NoticeAttachmentDTO uploaded = noticeAttachmentService.upload(userDetails, file);
+            return ResponseEntity.ok(uploaded);
+        } catch (CustomException e) {
+            return ResponseEntity.status(e.getHttpStatus()).body(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            log.error("[Notice API] 첨부 업로드 오류:", e);
+            return ResponseEntity.internalServerError()
+                    .body(Map.of("error", "첨부를 올리는 중 오류가 발생했어요"));
+        }
+    }
 
     /**
      * 공지사항 목록 조회 (관리자)
@@ -160,6 +186,8 @@ public class NoticeController {
                             "message", "공지사항이 등록되었습니다."
                     ));
 
+        } catch (CustomException e) {
+            return ResponseEntity.status(e.getHttpStatus()).body(Map.of("error", e.getMessage()));
         } catch (Exception e) {
             log.error("[Notice API] 공지사항 등록 오류:", e);
             return ResponseEntity.internalServerError()
@@ -189,6 +217,8 @@ public class NoticeController {
                             "message", "공지사항이 수정되었습니다."
                     ));
 
+        } catch (CustomException e) {
+            return ResponseEntity.status(e.getHttpStatus()).body(Map.of("error", e.getMessage()));
         } catch (Exception e) {
             log.error("[Notice API] 공지사항 수정 오류:", e);
             return ResponseEntity.internalServerError()

@@ -160,6 +160,7 @@ public class FileAccessGuard {
                 || fileOwnershipRepository.existsAdminSignature(companyId, candidates)
                 || fileOwnershipRepository.existsMemberSignature(companyId, candidates)
                 || fileOwnershipRepository.existsCompanySeal(companyId, candidates)
+                || fileOwnershipRepository.existsNoticeAttachment(companyId, candidates)
                 || fileOwnershipRepository.existsMeetingMinutesAttachment(companyId, candidates)
                 || fileOwnershipRepository.existsMeetingMinutesAudioChunk(companyId, candidates)
                 || fileOwnershipRepository.existsMeetingMinutesAttendeeSignature(companyId, candidates);
