@@ -68,6 +68,21 @@ public class ChatWebSocketMessage {
                 .build();
     }
 
+    /**
+     * 글에 붙은 업무가 바뀌었다 — 맡기·전달·완료·되돌리기.
+     * 바뀐 메시지를 통째로 실어 보낸다. 받는 쪽은 같은 id의 메시지를 갈아끼우면 끝이다.
+     */
+    public static ChatWebSocketMessage taskUpdatedEvent(Long roomId, ChatMessageDTO message) {
+        return ChatWebSocketMessage.builder()
+                .type("TASK_UPDATED")
+                .roomId(roomId)
+                .message(message)
+                .senderId(message.getSenderId())
+                .senderName(message.getSenderName())
+                .timestamp(LocalDateTime.now())
+                .build();
+    }
+
     public static ChatWebSocketMessage typingEvent(Long roomId, String userId, String userName, boolean isTyping) {
         return ChatWebSocketMessage.builder()
                 .type("TYPING")

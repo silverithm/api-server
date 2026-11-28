@@ -28,9 +28,12 @@ public final class WorkTaskDto {
     /**
      * @param canEdit 요청한 사람이 고칠 수 있는가(관리자·등록한 사람·담당자)
      * @param canDelete 요청한 사람이 지울 수 있는가(관리자·등록한 사람)
+     * @param sourceChatRoomId 채팅에서 팀을 불러 만들어진 업무의 방(아니면 null)
+     * @param sourceChatMessageId 채팅에서 팀을 불러 만들어진 업무의 글(아니면 null)
      */
     public record View(Long id, String content, String importance, int progress, LocalDate dueDate,
                        List<Person> assignees, Person createdBy, LocalDateTime createdAt,
-                       LocalDateTime updatedAt, LocalDateTime completedAt, boolean canEdit, boolean canDelete) {
+                       LocalDateTime updatedAt, LocalDateTime completedAt, boolean canEdit, boolean canDelete,
+                       Long sourceChatRoomId, Long sourceChatMessageId) {
     }
 }

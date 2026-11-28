@@ -84,6 +84,13 @@ public class ChatService {
     private final ChatMessageWriter chatMessageWriter;
     private final ChatSendMetrics chatSendMetrics;
 
+    /**
+     * 팀 멘션 → 업무. 생성자 인자가 아니라 필드로 받는다 — 서비스를 직접 조립하는 기존 테스트가
+     * 이 값 없이도 그대로 돌게 하려는 것이다. 비어 있으면(그런 테스트) 업무 기능만 꺼진다.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    private ChatTaskService chatTaskService;
+
     /** 교착으로 되돌아간 저장을 다시 시도하는 횟수(첫 시도 포함). */
     static final int SEND_ATTEMPTS = 3;
 
@@ -602,7 +609,7 @@ public class ChatService {
         // 읽은 사람 수도 한 번에 (메시지마다 세면 조회 건수만큼 쿼리가 더 나간다)
         Map<Long, Long> readCountByMessage = readCounts(messageIds);
 
-        return messages.getContent().stream()
+        List<ChatMessageDTO> result = messages.getContent().stream()
                 .map(msg -> {
                     int readCount = readCountByMessage.getOrDefault(msg.getId(), 0L).intValue();
                     ChatMessageDTO dto = ChatMessageDTO.fromEntityWithReadCount(msg, readCount);
@@ -614,6 +621,8 @@ public class ChatService {
                     return dto;
                 })
                 .collect(Collectors.toList());
+        attachTasks(result);
+        return result;
     }
 
     /**
@@ -676,6 +685,8 @@ public class ChatService {
                 })
                 .collect(Collectors.toList());
 
+        attachTasks(messages);
+
         // 기존 목록 조회의 hasMore와 같은 방식(요청한 만큼 꽉 찼으면 더 있다고 본다)의 근사치다.
         boolean hasBefore = beforeDesc.size() == half;
         boolean hasAfter = afterAsc.size() == half;
@@ -727,9 +738,14 @@ public class ChatService {
 
         if (stored.duplicate()) {
             chatSendMetrics.duplicate();
+            attachTasks(List.of(dto));
             return dto;
         }
         chatSendMetrics.stored();
+
+        // 팀을 불렀으면 업무를 만든다 — 방송·알림보다 먼저여야 둘 다 업무를 알고 나간다.
+        // 업무 만들기가 실패해도 메시지는 이미 저장됐으므로 글은 그대로 나간다.
+        createTaskFor(dto);
 
         // 커밋된 뒤에 방송한다 — 되돌아간 메시지가 상대 화면에 뜨는 일이 없도록.
         ChatWebSocketMessage wsMessage = ChatWebSocketMessage.messageEvent(roomId, dto);
@@ -742,6 +758,63 @@ public class ChatService {
                 request.getBatchId(), request.getBatchSize());
 
         return dto;
+    }
+
+    private void createTaskFor(ChatMessageDTO dto) {
+        if (chatTaskService == null) {
+            return;
+        }
+        try {
+            dto.setTask(chatTaskService.createForMessage(dto.getId()));
+        } catch (Exception e) {
+            log.error("[Chat Service] 팀 멘션 업무 만들기 실패: messageId={}, error={}", dto.getId(), e.getMessage());
+        }
+    }
+
+    /** 목록의 메시지에 업무를 한 번에 모아 붙인다 */
+    private void attachTasks(java.util.Collection<ChatMessageDTO> dtos) {
+        if (chatTaskService == null || dtos.isEmpty()) {
+            return;
+        }
+        Map<Long, com.silverithm.vehicleplacementsystem.dto.ChatTaskDto> byMessage =
+                chatTaskService.tasksOf(dtos.stream().map(ChatMessageDTO::getId).toList());
+        dtos.forEach(d -> d.setTask(byMessage.get(d.getId())));
+    }
+
+    /**
+     * 글에 붙은 업무를 바꾼다 — action: take(내가 할게요) | assign(전달) | complete | reopen.
+     * 바뀐 글을 방 전체에 TASK_UPDATED로 알리고, 같은 글을 돌려준다.
+     */
+    @Transactional
+    public ChatMessageDTO changeTask(Long messageId, String action, String callerChatUserId, String assigneeUserId) {
+        if (chatTaskService == null) {
+            throw new CustomException("업무 기능을 쓸 수 없어요", HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        ChatMessage message = switch (action) {
+            case "take" -> chatTaskService.take(messageId, callerChatUserId);
+            case "assign" -> chatTaskService.assignTo(messageId, callerChatUserId, assigneeUserId);
+            case "complete" -> chatTaskService.complete(messageId, callerChatUserId);
+            case "reopen" -> chatTaskService.reopen(messageId, callerChatUserId);
+            default -> throw new CustomException("알 수 없는 동작이에요", HttpStatus.BAD_REQUEST);
+        };
+        Long roomId = message.getChatRoom().getId();
+        int readCount = readCounts(List.of(messageId)).getOrDefault(messageId, 0L).intValue();
+        ChatMessageDTO dto = ChatMessageDTO.fromEntityWithReadCount(message, readCount);
+        dto.setReactions(buildReactionSummaries(
+                chatMessageReactionRepository.findByMessageIdIn(List.of(messageId)), callerChatUserId));
+        attachTasks(List.of(dto));
+        afterCommit(() -> messagingTemplate.convertAndSend(
+                "/topic/chat/" + roomId, ChatWebSocketMessage.taskUpdatedEvent(roomId, dto)));
+        return dto;
+    }
+
+    /** 방의 '@' 선택창에 쓸 팀·어르신 */
+    @Transactional(readOnly = true)
+    public com.silverithm.vehicleplacementsystem.dto.MentionTargetsDto mentionTargets(Long roomId, String callerChatUserId) {
+        if (chatTaskService == null) {
+            throw new CustomException("멘션 기능을 쓸 수 없어요", HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        return chatTaskService.mentionTargets(roomId, callerChatUserId);
     }
 
     /**
@@ -832,6 +905,10 @@ public class ChatService {
 
         message.delete();
         chatMessageRepository.save(message);
+        // 글을 지우면 거기 붙은 업무(와 업무진행도의 짝 업무)도 함께 지운다
+        if (chatTaskService != null) {
+            chatTaskService.deleteForMessage(messageId);
+        }
 
         // 지운 사실을 방 전체에 알린다. 없으면 상대 화면은 다시 들어올 때까지 옛 내용을 그대로 보여준다.
         messagingTemplate.convertAndSend(
@@ -898,6 +975,7 @@ public class ChatService {
 
         // 고친 사실을 방 전체에 알린다. 없으면 상대 화면은 다시 들어올 때까지 옛 내용을 그대로 보여준다.
         ChatMessageDTO dto = ChatMessageDTO.fromEntity(message);
+        attachTasks(List.of(dto));
         messagingTemplate.convertAndSend(
                 "/topic/chat/" + roomId,
                 ChatWebSocketMessage.editEvent(roomId, dto));
@@ -1149,9 +1227,11 @@ public class ChatService {
             return List.of();
         }
 
-        return chatMessageRepository.searchMessages(roomId, keyword.trim()).stream()
+        List<ChatMessageDTO> found = chatMessageRepository.searchMessages(roomId, keyword.trim()).stream()
                 .map(ChatMessageDTO::fromEntity)
                 .collect(Collectors.toList());
+        attachTasks(found);
+        return found;
     }
 
     // ==================== 회원 삭제 시 처리 ====================
@@ -1499,6 +1579,11 @@ public class ChatService {
             List<ChatParticipant> participants =
                     chatParticipantRepository.findByChatRoomIdAndIsActiveTrueOrderByJoinedAtAsc(room.getId());
 
+            // 팀을 부른 글이면 그 팀 사람들 — 새 푸시를 따로 보내지 않고 이 알림의 제목만 바꾼다
+            Map<String, String> calledTeams = chatTaskService == null ? Map.of()
+                    : chatTaskService.calledTeamsFor(message.getId(),
+                            participants.stream().map(ChatParticipant::getUserId).toList());
+
             for (ChatParticipant participant : participants) {
                 // 발신자 제외
                 if (participant.getUserId().equals(message.getSenderId())) {
@@ -1511,6 +1596,7 @@ public class ChatService {
                     String fcmToken = resolveParticipantFcmToken(participant.getUserId(), participant.getUserName());
                     // @이름으로 호출된 사람은 일반 메시지와 구분해서 알린다 (많은 대화 속에서 놓치지 않게)
                     boolean mentioned = isMentioned(message.getContent(), participant.getUserName());
+                    String calledTeam = calledTeams.get(participant.getUserId());
 
                     // 메신저 관례대로 제목=보낸 사람, 본문=내용 (방 이름·이름 접두사 중복 제거).
                     // 이름만 적으면 동명이인일 때 누구인지 알 수 없어 직책을 함께 보여준다.
@@ -1521,6 +1607,8 @@ public class ChatService {
                             .recipientToken(fcmToken == null ? "" : fcmToken)
                             .title(mentioned
                                     ? sender + " — 나를 호출했어요"
+                                    : calledTeam != null
+                                    ? sender + " — " + ChatTaskService.withObjectParticle(calledTeam) + " 호출했어요"
                                     : sender)
                             .message(PushPreview.of(batchBody(message, batchCount)))
                             .recipientUserId(participant.getUserId())
@@ -1534,7 +1622,7 @@ public class ChatService {
                                     "type", "chat",
                                     "roomId", String.valueOf(room.getId()),
                                     "messageId", String.valueOf(message.getId()),
-                                    "mention", String.valueOf(mentioned)
+                                    "mention", String.valueOf(mentioned || calledTeam != null)
                             ))
                             .build();
 

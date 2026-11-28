@@ -418,6 +418,53 @@ public class ChatController {
         }
     }
 
+    // ==================== 팀 멘션 · 업무 ====================
+
+    /** '@' 선택창 — 이 방에 있는 팀(과 팀원)과 기관의 어르신 */
+    @GetMapping("/rooms/{roomId}/mention-targets")
+    public ResponseEntity<?> mentionTargets(@PathVariable Long roomId) {
+        try {
+            return ResponseEntity.ok(chatService.mentionTargets(roomId, chatCallerResolver.currentChatUserId()));
+        } catch (CustomException e) {
+            return ResponseEntity.status(e.getHttpStatus()).body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    /** 내가 할게요 */
+    @PostMapping("/messages/{messageId}/task/take")
+    public ResponseEntity<?> takeTask(@PathVariable Long messageId) {
+        return changeTask(messageId, "take", null);
+    }
+
+    /** 전달 — body { userId, userName }. 이름은 서버가 명단에서 찾는다 */
+    @PostMapping("/messages/{messageId}/task/assign")
+    public ResponseEntity<?> assignTask(@PathVariable Long messageId, @RequestBody Map<String, Object> body) {
+        Object userId = body == null ? null : body.get("userId");
+        if (userId == null || userId.toString().isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "맡길 사람을 알려 주세요"));
+        }
+        return changeTask(messageId, "assign", userId.toString());
+    }
+
+    @PostMapping("/messages/{messageId}/task/complete")
+    public ResponseEntity<?> completeTask(@PathVariable Long messageId) {
+        return changeTask(messageId, "complete", null);
+    }
+
+    @PostMapping("/messages/{messageId}/task/reopen")
+    public ResponseEntity<?> reopenTask(@PathVariable Long messageId) {
+        return changeTask(messageId, "reopen", null);
+    }
+
+    private ResponseEntity<?> changeTask(Long messageId, String action, String assigneeUserId) {
+        try {
+            String callerId = chatCallerResolver.currentChatUserId();
+            return ResponseEntity.ok(chatService.changeTask(messageId, action, callerId, assigneeUserId));
+        } catch (CustomException e) {
+            return ResponseEntity.status(e.getHttpStatus()).body(Map.of("error", e.getMessage()));
+        }
+    }
+
     // ==================== 메시지 API ====================
 
     /**

@@ -63,6 +63,9 @@ public class ChatMessageDTO {
     /** 답글 미리보기에서도 동영상을 알아볼 수 있게 — IMAGE | VIDEO | FILE. */
     private String replyToMediaType;
 
+    /** 팀을 부른 글이면 그 업무(맡기·전달·완료 상태), 아니면 null */
+    private ChatTaskDto task;
+
     public static ChatMessageDTO fromEntity(ChatMessage message) {
         // 문자열 표기는 이제 저장된 칼럼이 아니라 참조에서 만든다.
         // (짝이 맞지 않는 옛 행은 참조가 비어 있어 저장된 문자열을 그대로 쓴다)

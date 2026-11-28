@@ -233,6 +233,7 @@ public class WorkTaskService {
                 .toList();
         return new WorkTaskDto.View(t.getId(), t.getContent(), t.getImportance(), t.getProgress(), t.getDueDate(),
                 assignees, new WorkTaskDto.Person(t.getCreatedById(), t.getCreatedByName()), t.getCreatedAt(),
-                t.getUpdatedAt(), t.getCompletedAt(), canEdit(t, caller), canDelete(t, caller));
+                t.getUpdatedAt(), t.getCompletedAt(), canEdit(t, caller), canDelete(t, caller),
+                t.getSourceChatRoomId(), t.getSourceChatMessageId());
     }
 }

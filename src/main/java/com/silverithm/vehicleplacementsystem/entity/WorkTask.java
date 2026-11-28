@@ -76,6 +76,13 @@ public class WorkTask {
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;
 
+    /** 채팅에서 팀을 불러 만들어진 업무라면 그 방·글 (아니면 null) */
+    @Column(name = "source_chat_room_id")
+    private Long sourceChatRoomId;
+
+    @Column(name = "source_chat_message_id")
+    private Long sourceChatMessageId;
+
     @OneToMany(mappedBy = "workTask", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("id ASC")
     private List<WorkTaskAssignee> assignees = new ArrayList<>();
@@ -102,6 +109,16 @@ public class WorkTask {
         this.content = content;
         this.importance = importance;
         this.dueDate = dueDate;
+        setProgress(progress);
+    }
+
+    public void linkChatSource(Long roomId, Long messageId) {
+        this.sourceChatRoomId = roomId;
+        this.sourceChatMessageId = messageId;
+    }
+
+    /** 수행도만 바꾼다 — 채팅 업무의 완료(100)·되돌리기(0) */
+    public void changeProgress(int progress) {
         setProgress(progress);
     }
 
