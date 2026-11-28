@@ -1,6 +1,7 @@
 package com.silverithm.vehicleplacementsystem.repository;
 
 import com.silverithm.vehicleplacementsystem.entity.Notification;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -8,6 +9,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 
 @Repository
@@ -32,6 +34,28 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
     Long countByRecipientUserIdAndIsReadFalse(String recipientUserId);
 
     List<Notification> findByRecipientUserIdAndIsReadFalseOrderByCreatedAtDesc(String recipientUserId);
+
+    /**
+     * 앱 알림함 한 쪽 — 새것부터, [beforeId]보다 앞(작은 id)만. 받는 사람 id는 여럿(관리자는 원시 id와 admin_ id 둘)일 수 있다.
+     * 예전 /user/{id}는 그 사람 알림을 통째로(많게는 1만 건, 9할이 채팅) 보냈다 — 2026-11-28.
+     */
+    @Query("SELECT n FROM Notification n WHERE n.recipientUserId IN :recipients " +
+            "AND (:beforeId IS NULL OR n.id < :beforeId) ORDER BY n.id DESC")
+    List<Notification> findInboxPage(@Param("recipients") Collection<String> recipients,
+                                     @Param("beforeId") Long beforeId,
+                                     Pageable pageable);
+
+    /** 위와 같되 종류(결재·채팅·휴무…)로 거른다 */
+    @Query("SELECT n FROM Notification n WHERE n.recipientUserId IN :recipients AND n.type IN :types " +
+            "AND (:beforeId IS NULL OR n.id < :beforeId) ORDER BY n.id DESC")
+    List<Notification> findInboxPageOfTypes(@Param("recipients") Collection<String> recipients,
+                                            @Param("types") Collection<Notification.NotificationType> types,
+                                            @Param("beforeId") Long beforeId,
+                                            Pageable pageable);
+
+    /** 알림 종 배지 — 한 쪽만 받으면 앱이 안 읽은 수를 셀 수 없으므로 서버가 센다 */
+    @Query("SELECT COUNT(n) FROM Notification n WHERE n.recipientUserId IN :recipients AND n.isRead = false")
+    long countUnreadIn(@Param("recipients") Collection<String> recipients);
 
     /**
      * 채팅방을 읽었을 때 그 방과 관련된 안읽은 알림들을 한 번에 읽음 처리한다

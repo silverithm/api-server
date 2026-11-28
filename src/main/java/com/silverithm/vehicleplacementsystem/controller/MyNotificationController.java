@@ -24,6 +24,14 @@ public class MyNotificationController {
         return Map.of("notifications", service.unread(days));
     }
 
+    /** 앱 알림함 — 새것부터 한 쪽씩, kind(approval·vacation·chat·notice·work, 없으면 전부)로 거른다 */
+    @GetMapping("/inbox")
+    public MyNotificationService.InboxPage inbox(@RequestParam(required = false) String kind,
+                                                 @RequestParam(required = false) Long beforeId,
+                                                 @RequestParam(required = false) Integer size) {
+        return service.inbox(kind, beforeId, size);
+    }
+
     public record ReadRequest(List<Long> ids) {
     }
 
