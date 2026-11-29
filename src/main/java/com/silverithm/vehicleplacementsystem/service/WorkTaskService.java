@@ -57,10 +57,15 @@ public class WorkTaskService {
     public List<WorkTaskDto.View> list() {
         WorkTaskAccess.Caller caller = access.requireCaller();
         LocalDateTime since = LocalDateTime.now(SEOUL).minusDays(COMPLETED_VISIBLE_DAYS);
-        return tasks.findVisible(caller.companyId(), since).stream()
-                .sorted(DISPLAY_ORDER)
-                .map(t -> toView(t, caller))
-                .toList();
+        return views(tasks.findVisible(caller.companyId(), since).stream().sorted(DISPLAY_ORDER).toList(), caller);
+    }
+
+    /** 한 건 — 채팅 업무 띠에서 눌러 열 때. 기관 안이면 누구나(목록과 같은 기준) */
+    @Transactional(readOnly = true)
+    public WorkTaskDto.View get(Long id) {
+        WorkTaskAccess.Caller caller = access.requireCaller();
+        WorkTask task = findInCompany(id, caller);
+        return views(List.of(task), caller).get(0);
     }
 
     @Transactional
@@ -72,7 +77,7 @@ public class WorkTaskService {
         List<WorkTaskAssignee> added = task.reconcileAssignees(assigneesOf(input, caller));
         WorkTask saved = tasks.saveAndFlush(task);
         notifier.sendAfterCommit(assignedMessages(saved, added, caller));
-        return toView(saved, caller);
+        return views(List.of(saved), caller).get(0);
     }
 
     @Transactional
@@ -82,15 +87,16 @@ public class WorkTaskService {
         requireCanEdit(task, caller);
         Valid v = validate(input);
         boolean wasDone = task.isDone();
+        int previousProgress = task.getProgress();
         task.fill(v.content(), v.importance(), v.progress(), v.dueDate());
         List<WorkTaskAssignee> added = task.reconcileAssignees(assigneesOf(input, caller));
         WorkTask saved = tasks.saveAndFlush(task);
-        syncChat(saved, wasDone, caller);
+        syncChat(saved, wasDone, previousProgress, caller);
 
         List<WorkTaskNotifier.Message> messages = new ArrayList<>(assignedMessages(saved, added, caller));
         messages.addAll(finishedMessage(saved, wasDone, caller));
         notifier.sendAfterCommit(messages);
-        return toView(saved, caller);
+        return views(List.of(saved), caller).get(0);
     }
 
     /** 목록에서 수행도만 올릴 때 — 나머지 칸은 그대로 */
@@ -100,11 +106,12 @@ public class WorkTaskService {
         WorkTask task = findInCompany(id, caller);
         requireCanEdit(task, caller);
         boolean wasDone = task.isDone();
+        int previousProgress = task.getProgress();
         task.fill(task.getContent(), task.getImportance(), validProgress(progress), task.getDueDate());
         WorkTask saved = tasks.saveAndFlush(task);
-        syncChat(saved, wasDone, caller);
+        syncChat(saved, wasDone, previousProgress, caller);
         notifier.sendAfterCommit(finishedMessage(saved, wasDone, caller));
-        return toView(saved, caller);
+        return views(List.of(saved), caller).get(0);
     }
 
     @Transactional
@@ -120,9 +127,9 @@ public class WorkTaskService {
         tasks.delete(task);
     }
 
-    private void syncChat(WorkTask saved, boolean wasDone, WorkTaskAccess.Caller caller) {
+    private void syncChat(WorkTask saved, boolean wasDone, int previousProgress, WorkTaskAccess.Caller caller) {
         if (chatTasks != null && saved.getSourceChatMessageId() != null) {
-            chatTasks.syncFromWorkTask(saved, wasDone, caller.personId(), caller.name());
+            chatTasks.syncFromWorkTask(saved, wasDone, previousProgress, caller.personId(), caller.name());
         }
     }
 
@@ -245,13 +252,22 @@ public class WorkTaskService {
                     ? b.getCompletedAt().compareTo(a.getCompletedAt())
                     : WorkTaskReminderText.URGENCY.compare(a, b));
 
-    private static WorkTaskDto.View toView(WorkTask t, WorkTaskAccess.Caller caller) {
+    /** 채팅에서 만들어진 업무는 그 방 이름과 열 수 있는지(참가자인지)를 함께 싣는다 */
+    private List<WorkTaskDto.View> views(List<WorkTask> list, WorkTaskAccess.Caller caller) {
+        Map<Long, ChatTaskService.SourceRoom> rooms = chatTasks == null ? Map.of()
+                : chatTasks.sourceRooms(list.stream().map(WorkTask::getSourceChatRoomId)
+                .filter(java.util.Objects::nonNull).toList(), caller.personId());
+        return list.stream().map(t -> toView(t, caller, t.getSourceChatRoomId() == null ? null : rooms.get(t.getSourceChatRoomId()))).toList();
+    }
+
+    private static WorkTaskDto.View toView(WorkTask t, WorkTaskAccess.Caller caller, ChatTaskService.SourceRoom room) {
         List<WorkTaskDto.Person> assignees = t.getAssignees().stream()
                 .map(a -> new WorkTaskDto.Person(a.getPersonId(), a.getPersonName()))
                 .toList();
         return new WorkTaskDto.View(t.getId(), t.getContent(), t.getImportance(), t.getProgress(), t.getDueDate(),
                 assignees, new WorkTaskDto.Person(t.getCreatedById(), t.getCreatedByName()), t.getCreatedAt(),
                 t.getUpdatedAt(), t.getCompletedAt(), canEdit(t, caller), canDelete(t, caller),
-                t.getSourceChatRoomId(), t.getSourceChatMessageId());
+                t.getSourceChatRoomId(), t.getSourceChatMessageId(),
+                room == null ? null : room.name(), room != null && room.canOpen());
     }
 }

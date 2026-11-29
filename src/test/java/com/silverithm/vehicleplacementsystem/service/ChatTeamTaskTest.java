@@ -17,6 +17,7 @@ import com.silverithm.vehicleplacementsystem.config.ThreadConfig.ChatNotificatio
 import com.silverithm.vehicleplacementsystem.config.querydsl.QuerydslConfiguration;
 import com.silverithm.vehicleplacementsystem.dto.ChatMessageCreateRequest;
 import com.silverithm.vehicleplacementsystem.dto.ChatMessageDTO;
+import com.silverithm.vehicleplacementsystem.dto.ChatTaskDto;
 import com.silverithm.vehicleplacementsystem.dto.ChatWebSocketMessage;
 import com.silverithm.vehicleplacementsystem.dto.FCMNotificationRequestDTO;
 import com.silverithm.vehicleplacementsystem.dto.MentionTargetsDto;
@@ -972,12 +973,11 @@ class ChatTeamTaskTest {
         assertThat(back.getCompletedById()).isNull();
         assertThat(lastTaskUpdated().getMessage().getTask().status()).isEqualTo("ASSIGNED");
 
-        // 이미 DONE인 채팅 업무에 또 100을 줘도 방송할 변화가 없다
+        // 이미 DONE인 채팅 업무에 또 100을 줘도 상태는 그대로 — 수행도·기한·담당자가 띠에 보이므로 방송은 늘 나간다
         workTaskService.updateProgress(workId, 100);
         org.mockito.Mockito.clearInvocations(messagingTemplate);
         workTaskService.updateProgress(workId, 100);
-        verify(messagingTemplate, org.mockito.Mockito.never())
-                .convertAndSend(eq("/topic/chat/" + roomId), org.mockito.ArgumentMatchers.<Object>any());
+        assertThat(lastTaskUpdated().getMessage().getTask().status()).isEqualTo("DONE");
         // 아직 안 끝난 상태에서 40→60처럼 100과 상관없는 변경은 완료·되돌리기를 일으키지 않는다
         workTaskService.update(workId, input(60, id.get("박요양")));
         assertThat(statusOf(sent.getId())).isEqualTo("ASSIGNED");
@@ -1319,6 +1319,223 @@ class ChatTeamTaskTest {
         assertThat(send("최팀장", "@사무팀 서류").getTask()).isNull();
     }
 
+    // ───────────── G 업무진행도와 끊김 없이 ─────────────
+
+    private ChatTaskDto taskOf(Long messageId) {
+        return chatService.getMessages(roomId, 0, 50, id.get("김사무")).stream()
+                .filter(m -> m.getId().equals(messageId)).findFirst().orElseThrow().getTask();
+    }
+
+    private com.silverithm.vehicleplacementsystem.dto.WorkTaskDto.Input workInput(
+            String content, Integer progress, java.time.LocalDate due, String... assignees) {
+        return new com.silverithm.vehicleplacementsystem.dto.WorkTaskDto.Input(content, "HIGH", progress, due,
+                List.of(assignees));
+    }
+
+    @Test
+    @DisplayName("G1·2·ChatTaskDto — 업무진행도의 담당자 여럿·수행도·기한·중요도·짝 업무 id가 채팅 업무에 실린다. 둘째 담당자도 완료·전달할 수 있다")
+    void g1MultipleAssigneesAndProgressVisible() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        Long workId = onlyWorkTask().getId();
+        asWorkCaller("원장", true);
+        java.time.LocalDate due = java.time.LocalDate.now().plusDays(3);
+        workTaskService.update(workId, workInput("[요양팀] 목욕 확인", 60, due, id.get("박요양"), id.get("최팀장")));
+
+        ChatTaskDto dto = taskOf(sent.getId());
+        assertThat(dto.assignees()).extracting("id").containsExactly(id.get("박요양"), id.get("최팀장"));
+        assertThat(dto.assignees()).extracting("name").containsExactly("박요양", "최팀장");
+        assertThat(dto.progress()).isEqualTo(60);
+        assertThat(dto.dueDate()).isEqualTo(due.toString());
+        assertThat(dto.importance()).isEqualTo("HIGH");
+        assertThat(dto.workTaskId()).isEqualTo(workId);
+        assertThat(dto.assigneeId()).isEqualTo(id.get("박요양")); // 채팅이 기억하는 대표 한 명
+        assertThat(dto.status()).isEqualTo("ASSIGNED");
+        // 방송도 나간다
+        assertThat(lastTaskUpdated().getMessage().getTask().progress()).isEqualTo(60);
+
+        // 팀원이어도 담당자가 아닌 사람은 못 끝낸다 — 둘째 담당자는 끝낼 수 있다
+        assertDenied(403, "담당자·요청한 사람·관리자만 완료할 수 있어요", () -> call(sent.getId(), "complete", "정조리", null));
+        call(sent.getId(), "complete", "최팀장", null);
+        assertThat(statusOf(sent.getId())).isEqualTo("DONE");
+        assertThat(taskOf(sent.getId()).progress()).isEqualTo(100);
+    }
+
+    @Test
+    @DisplayName("G1·13 업무진행도 담당자는 '내가 할게요'가 409(다른 사람이 맡음), 맡은 업무 전달은 둘째 담당자도 된다")
+    void g13TakeConflictAndSecondAssigneeCanAssign() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        asWorkCaller("원장", true);
+        workTaskService.update(onlyWorkTask().getId(), workInput("[요양팀] 목욕 확인", 0, null, id.get("박요양"), id.get("최팀장")));
+        assertDenied(409, "박요양님이 이미 맡았어요", () -> call(sent.getId(), "take", "정조리", null));
+        assertDenied(403, "담당자·요청한 사람·관리자만 전달할 수 있어요", () -> call(sent.getId(), "assign", "정조리", "한대표"));
+        call(sent.getId(), "assign", "최팀장", "한대표");
+        assertThat(taskOf(sent.getId()).assignees()).extracting("name").containsExactly("한대표");
+    }
+
+    @Test
+    @DisplayName("G14 전달은 담당 교체 — 이전 담당자 모두에게 '넘겼어요'(누른 사람·받은 사람 제외)")
+    void g14HandOverNotifiesAllPreviousAssignees() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        asWorkCaller("원장", true);
+        workTaskService.update(onlyWorkTask().getId(), workInput("[요양팀] 목욕 확인", 0, null, id.get("박요양"), id.get("최팀장")));
+        org.mockito.Mockito.clearInvocations(notificationService);
+
+        call(sent.getId(), "assign", "김사무", "정조리");
+
+        assertThat(taskOf(sent.getId()).assignees()).extracting("name").containsExactly("정조리");
+        assertThat(pushTo("정조리").getTitle()).isEqualTo("김사무 — 업무를 맡겼어요");
+        assertThat(pushTo("박요양").getTitle()).isEqualTo("김사무 — 업무를 정조리님에게 넘겼어요");
+        assertThat(pushTo("최팀장").getTitle()).isEqualTo("김사무 — 업무를 정조리님에게 넘겼어요");
+        assertThat(pushTo("김사무")).isNull();
+    }
+
+    @Test
+    @DisplayName("G3 보낼 때 taskDueDate, 업무로 만들 때 dueDate가 짝 업무 기한이 된다 — 틀린 형식은 보낼 때 무시, 만들 때 400")
+    void g3DueDate() {
+        java.time.LocalDate due = java.time.LocalDate.now().plusDays(1);
+        ChatMessageDTO sent = chatService.sendMessage(roomId, ChatMessageCreateRequest.builder()
+                .senderId(id.get("김사무")).senderName("김사무").type("TEXT").content("@요양팀 내일까지 부탁해요")
+                .asTask(true).taskDueDate(due.toString()).clientMessageId("due1").build());
+        assertThat(sent.getTask().dueDate()).isEqualTo(due.toString());
+        assertThat(onlyWorkTask().getDueDate()).isEqualTo(due);
+
+        ChatMessageDTO bad = chatService.sendMessage(roomId, ChatMessageCreateRequest.builder()
+                .senderId(id.get("김사무")).senderName("김사무").type("TEXT").content("@요양팀 날짜 이상")
+                .asTask(true).taskDueDate("내일").clientMessageId("due2").build());
+        assertThat(bad.getTask()).isNotNull();
+        assertThat(bad.getTask().dueDate()).isNull();
+        ChatMessageDTO far = chatService.sendMessage(roomId, ChatMessageCreateRequest.builder()
+                .senderId(id.get("김사무")).senderName("김사무").type("TEXT").content("@요양팀 너무 먼 날짜")
+                .asTask(true).taskDueDate("2999-01-01").clientMessageId("due3").build());
+        assertThat(far.getTask().dueDate()).isNull();
+
+        ChatMessageDTO later = send("김사무", "@요양팀 나중에 업무로");
+        assertDenied(400, "기한 날짜를 다시 확인해 주세요", () -> chatService.changeTask(
+                later.getId(), "make", id.get("김사무"), null, java.time.LocalDate.of(2999, 1, 1)));
+        assertThat(taskRepository.findByMessageId(later.getId())).isEmpty();
+        java.time.LocalDate d2 = java.time.LocalDate.now().plusDays(5);
+        ChatMessageDTO made = chatService.changeTask(later.getId(), "make", id.get("김사무"), null, d2);
+        assertThat(made.getTask().dueDate()).isEqualTo(d2.toString());
+        assertThat(made.getTask().importance()).isEqualTo("NORMAL");
+        // 기한 없이 만들면 null
+        ChatMessageDTO nodue = send("김사무", "@요양팀 기한 없음");
+        assertThat(chatService.changeTask(nodue.getId(), "make", id.get("김사무"), null).getTask().dueDate()).isNull();
+    }
+
+    @Test
+    @DisplayName("G4 업무진행도에서 사람이 고친 내용은 채팅 글 수정이 덮어쓰지 않는다 — 안 고쳤으면 따라간다")
+    void g4ContentGuard() {
+        ChatMessageDTO sent = task("@요양팀 첫 글");
+        edit(sent, "김사무", "@요양팀 고친 글");
+        assertThat(onlyWorkTask().getContent()).isEqualTo("[요양팀] @요양팀 고친 글"); // 아직 사람 손이 안 닿았다
+
+        asWorkCaller("원장", true);
+        workTaskService.update(onlyWorkTask().getId(), workInput("목욕 3층부터, 오후까지", 0, null, id.get("박요양")));
+        edit(sent, "김사무", "@요양팀 또 고친 글");
+        assertThat(onlyWorkTask().getContent()).isEqualTo("목욕 3층부터, 오후까지");
+        assertThat(taskRepository.findByMessageId(sent.getId()).orElseThrow().getTeams()).isEqualTo("요양팀");
+    }
+
+    @Test
+    @DisplayName("G5 채팅에서 완료했다 되돌리면 완료하기 전 수행도(80%)로 돌아간다 — 모르면 0")
+    void g5ReopenRestoresProgressFromChat() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        call(sent.getId(), "take", "박요양", null);
+        asWorkCaller("박요양", false);
+        workTaskService.updateProgress(onlyWorkTask().getId(), 80);
+
+        call(sent.getId(), "complete", "박요양", null);
+        assertThat(onlyWorkTask().getProgress()).isEqualTo(100);
+        assertThat(taskRepository.findByMessageId(sent.getId()).orElseThrow().getProgressBeforeDone()).isEqualTo(80);
+        call(sent.getId(), "reopen", "박요양", null);
+        assertThat(onlyWorkTask().getProgress()).isEqualTo(80);
+        assertThat(taskOf(sent.getId()).progress()).isEqualTo(80);
+        assertThat(taskRepository.findByMessageId(sent.getId()).orElseThrow().getProgressBeforeDone()).isNull();
+
+        // 처음부터 0이면 0
+        call(sent.getId(), "complete", "박요양", null);
+        call(sent.getId(), "reopen", "박요양", null);
+        assertThat(onlyWorkTask().getProgress()).isEqualTo(80);
+    }
+
+    @Test
+    @DisplayName("G5 업무진행도에서 100으로 올린 것도 직전 수행도를 기억한다 — 내릴 때는 거기서 정한 값이 남는다")
+    void g5ProgressMemoryFromWorkSide() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        call(sent.getId(), "take", "박요양", null);
+        Long workId = onlyWorkTask().getId();
+        asWorkCaller("박요양", false);
+        workTaskService.updateProgress(workId, 70);
+        workTaskService.updateProgress(workId, 100);
+        assertThat(taskRepository.findByMessageId(sent.getId()).orElseThrow().getProgressBeforeDone()).isEqualTo(70);
+
+        call(sent.getId(), "reopen", "김사무", null); // 채팅에서 되돌림 → 70
+        assertThat(onlyWorkTask().getProgress()).isEqualTo(70);
+
+        workTaskService.updateProgress(workId, 100);
+        workTaskService.updateProgress(workId, 30); // 업무진행도에서 내림 → 30 그대로
+        assertThat(onlyWorkTask().getProgress()).isEqualTo(30);
+        assertThat(statusOf(sent.getId())).isEqualTo("ASSIGNED");
+        assertThat(taskRepository.findByMessageId(sent.getId()).orElseThrow().getProgressBeforeDone()).isNull();
+    }
+
+    @Test
+    @DisplayName("G6 업무진행도 한 건 읽기 — 출처 방 이름과, 그 방 참가자인지(canOpenSourceChat)")
+    void g6GetOneCarriesSourceRoom() {
+        task("@요양팀 목욕 확인");
+        Long workId = onlyWorkTask().getId();
+        asWorkCaller("박요양", false);
+        var view = workTaskService.get(workId);
+        assertThat(view.id()).isEqualTo(workId);
+        assertThat(view.sourceChatRoomName()).isEqualTo("전체방");
+        assertThat(view.canOpenSourceChat()).isTrue();
+        assertThat(workTaskService.list().get(0).sourceChatRoomName()).isEqualTo("전체방");
+
+        asWorkCaller("이간호", false); // 같은 기관이지만 이 방에 없다
+        var outsider = workTaskService.get(workId);
+        assertThat(outsider.sourceChatRoomName()).isEqualTo("전체방");
+        assertThat(outsider.canOpenSourceChat()).isFalse();
+
+        assertDenied(404, "업무를 찾을 수 없습니다", () -> workTaskService.get(999999L));
+    }
+
+    @Test
+    @DisplayName("G8 방에 없는 담당자에게는 채팅 알림 대신 업무진행도 알림 — 방에 있는 사람은 그대로 채팅 알림")
+    void g8NonParticipantGetsWorkTaskPush() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        asWorkCaller("원장", true);
+        workTaskService.update(onlyWorkTask().getId(), workInput("[요양팀] 목욕 확인", 0, null, id.get("이간호"), id.get("박요양")));
+        org.mockito.Mockito.clearInvocations(notificationService, workNotifier);
+
+        call(sent.getId(), "complete", "김사무", null); // 요청한 사람이 끝냄 → 담당자들에게 알림
+
+        assertThat(pushTo("이간호")).isNull(); // 채팅 푸시는 가지 않는다
+        assertThat(pushTo("박요양").getTitle()).isEqualTo("김사무 — 업무를 완료했어요");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<WorkTaskNotifier.Message>> cap = ArgumentCaptor.forClass(List.class);
+        verify(workNotifier, atLeastOnce()).sendAfterCommit(cap.capture());
+        List<WorkTaskNotifier.Message> sentToWork = cap.getAllValues().stream().flatMap(List::stream).toList();
+        assertThat(sentToWork).hasSize(1);
+        assertThat(sentToWork.get(0).personId()).isEqualTo(id.get("이간호"));
+        assertThat(sentToWork.get(0).title()).isEqualTo("김사무 — 업무를 완료했어요");
+        assertThat(sentToWork.get(0).taskId()).isEqualTo(onlyWorkTask().getId());
+    }
+
+    @Test
+    @DisplayName("G9 업무진행도에서 짝 업무를 지우면 DISMISSED, 보낸 사람이 '업무로 만들기'로 새 짝 업무와 되살린다")
+    void g9DeletedWorkTaskCanBeRemade() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        asWorkCaller("원장", true);
+        workTaskService.delete(onlyWorkTask().getId());
+        ChatTaskDto dismissed = taskOf(sent.getId());
+        assertThat(dismissed.status()).isEqualTo("DISMISSED");
+        assertThat(dismissed.workTaskId()).isNull();
+
+        ChatTaskDto revived = chatService.changeTask(sent.getId(), "make", id.get("김사무"), null).getTask();
+        assertThat(revived.status()).isEqualTo("OPEN");
+        assertThat(revived.workTaskId()).isEqualTo(onlyWorkTask().getId());
+    }
+
     // ───────────── JSON ─────────────
 
     @Test
@@ -1331,7 +1548,8 @@ class ChatTeamTaskTest {
         JsonNode msg = mapper.readTree(mapper.writeValueAsString(taken));
         assertThat(msg.get("task").fieldNames()).toIterable().containsExactlyInAnyOrder(
                 "id", "teams", "status", "assigneeId", "assigneeName", "assignedByName", "assignedAt",
-                "completedById", "completedByName", "completedAt");
+                "completedById", "completedByName", "completedAt",
+                "assignees", "progress", "dueDate", "importance", "workTaskId");
         assertThat(msg.get("task").get("teams").get(0).asText()).isEqualTo("요양팀");
         assertThat(mapper.readTree(mapper.writeValueAsString(send("김사무", "인사"))).get("task").isNull()).isTrue();
 
@@ -1355,7 +1573,7 @@ class ChatTeamTaskTest {
         WorkTask work = onlyWorkTask();
         var view = new com.silverithm.vehicleplacementsystem.dto.WorkTaskDto.View(work.getId(), work.getContent(),
                 work.getImportance(), work.getProgress(), null, List.of(), null, null, null, null, true, true,
-                work.getSourceChatRoomId(), work.getSourceChatMessageId());
+                work.getSourceChatRoomId(), work.getSourceChatMessageId(), "전체방", true);
         JsonNode json = new ObjectMapper().registerModule(new JavaTimeModule())
                 .readTree(new ObjectMapper().registerModule(new JavaTimeModule()).writeValueAsString(view));
         assertThat(json.get("sourceChatRoomId").asLong()).isEqualTo(roomId);

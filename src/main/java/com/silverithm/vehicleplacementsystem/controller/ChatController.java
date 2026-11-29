@@ -430,10 +430,25 @@ public class ChatController {
         }
     }
 
-    /** 업무로 만들기 — 보낸 사람·관리자가 이미 보낸 글을 업무로 올린다. 바뀐 글을 돌려준다 */
+    /** 업무로 만들기 — 보낸 사람·관리자가 이미 보낸 글을 업무로 올린다. body { dueDate: "yyyy-MM-dd" }는 선택. 바뀐 글을 돌려준다 */
     @PostMapping("/messages/{messageId}/task")
-    public ResponseEntity<?> makeTask(@PathVariable Long messageId) {
-        return changeTask(messageId, "make", null);
+    public ResponseEntity<?> makeTask(@PathVariable Long messageId,
+                                      @RequestBody(required = false) Map<String, Object> body) {
+        Object due = body == null ? null : body.get("dueDate");
+        java.time.LocalDate dueDate = null;
+        if (due != null && !due.toString().isBlank()) {
+            try {
+                dueDate = java.time.LocalDate.parse(due.toString().strip());
+            } catch (java.time.format.DateTimeParseException e) {
+                return ResponseEntity.badRequest().body(Map.of("error", "기한 날짜를 다시 확인해 주세요"));
+            }
+        }
+        try {
+            String callerId = chatCallerResolver.currentChatUserId();
+            return ResponseEntity.ok(chatService.changeTask(messageId, "make", callerId, null, dueDate));
+        } catch (CustomException e) {
+            return ResponseEntity.status(e.getHttpStatus()).body(Map.of("error", e.getMessage()));
+        }
     }
 
     /** 내가 할게요 */

@@ -79,6 +79,14 @@ public class ChatMessageTask {
     @Column(name = "work_task_id")
     private Long workTaskId;
 
+    /** 채팅이 마지막으로 써 넣은 업무진행도 내용 — 사람이 고친 내용을 덮어쓰지 않으려는 표지 */
+    @Column(name = "work_content_auto", length = 260)
+    private String workContentAuto;
+
+    /** 완료하기 직전 수행도 — 채팅에서 되돌리면 이 값으로 */
+    @Column(name = "progress_before_done")
+    private Integer progressBeforeDone;
+
     public ChatMessageTask(Long messageId, Long roomId, Long companyId, List<String> teams) {
         this.messageId = messageId;
         this.roomId = roomId;
@@ -92,6 +100,14 @@ public class ChatMessageTask {
 
     public void linkWorkTask(Long workTaskId) {
         this.workTaskId = workTaskId;
+    }
+
+    public void rememberAutoContent(String content) {
+        this.workContentAuto = content;
+    }
+
+    public void rememberProgressBeforeDone(Integer progress) {
+        this.progressBeforeDone = progress != null && progress < 100 ? progress : null;
     }
 
     public boolean isDismissed() {
@@ -117,6 +133,7 @@ public class ChatMessageTask {
     public void revive(List<String> teams) {
         this.teams = String.join(",", teams);
         this.status = OPEN;
+        this.progressBeforeDone = null;
         this.assigneeId = null;
         this.assigneeName = null;
         this.assignedByName = null;
@@ -168,6 +185,7 @@ public class ChatMessageTask {
 
     public void reopen() {
         this.status = assigneeId != null ? ASSIGNED : OPEN;
+        this.progressBeforeDone = null;
         this.completedById = null;
         this.completedByName = null;
         this.completedAt = null;

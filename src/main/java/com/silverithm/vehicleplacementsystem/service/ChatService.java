@@ -749,7 +749,7 @@ public class ChatService {
 
         // 보낸 사람이 업무로 등록했으면 업무를 만든다 — 방송·알림보다 먼저여야 둘 다 업무를 알고 나간다.
         // 업무 만들기가 실패해도 메시지는 이미 저장됐으므로 글은 그대로 나간다.
-        createTaskFor(dto, request.getAsTask());
+        createTaskFor(dto, request.getAsTask(), request.getTaskDueDate());
 
         // 커밋된 뒤에 방송한다 — 되돌아간 메시지가 상대 화면에 뜨는 일이 없도록.
         ChatWebSocketMessage wsMessage = ChatWebSocketMessage.messageEvent(roomId, dto);
@@ -776,12 +776,12 @@ public class ChatService {
         }
     }
 
-    private void createTaskFor(ChatMessageDTO dto, Boolean asTask) {
+    private void createTaskFor(ChatMessageDTO dto, Boolean asTask, String taskDueDate) {
         if (chatTaskService == null || !Boolean.TRUE.equals(asTask)) {
             return;
         }
         try {
-            dto.setTask(chatTaskService.createForMessage(dto.getId()));
+            dto.setTask(chatTaskService.createForMessage(dto.getId(), ChatTaskService.parseDueLenient(taskDueDate)));
         } catch (Exception e) {
             log.error("[Chat Service] 팀 멘션 업무 만들기 실패: messageId={}, error={}", dto.getId(), e.getMessage());
         }
@@ -803,6 +803,13 @@ public class ChatService {
      */
     @Transactional
     public ChatMessageDTO changeTask(Long messageId, String action, String callerChatUserId, String assigneeUserId) {
+        return changeTask(messageId, action, callerChatUserId, assigneeUserId, null);
+    }
+
+    /** dueDate는 make(업무로 만들기)에서만 쓴다 */
+    @Transactional
+    public ChatMessageDTO changeTask(Long messageId, String action, String callerChatUserId, String assigneeUserId,
+                                     java.time.LocalDate dueDate) {
         if (chatTaskService == null) {
             throw new CustomException("업무 기능을 쓸 수 없어요", HttpStatus.SERVICE_UNAVAILABLE);
         }
@@ -814,7 +821,7 @@ public class ChatService {
                 case "complete" -> chatTaskService.complete(messageId, callerChatUserId);
                 case "reopen" -> chatTaskService.reopen(messageId, callerChatUserId);
                 case "dismiss" -> chatTaskService.dismiss(messageId, callerChatUserId);
-                case "make" -> chatTaskService.makeTask(messageId, callerChatUserId);
+                case "make" -> chatTaskService.makeTask(messageId, callerChatUserId, dueDate);
                 default -> throw new CustomException("알 수 없는 동작이에요", HttpStatus.BAD_REQUEST);
             };
         } catch (org.springframework.dao.OptimisticLockingFailureException e) {

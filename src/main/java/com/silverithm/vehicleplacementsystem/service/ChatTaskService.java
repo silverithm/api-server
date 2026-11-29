@@ -18,6 +18,7 @@ import com.silverithm.vehicleplacementsystem.repository.ElderRepository;
 import com.silverithm.vehicleplacementsystem.repository.MemberRepository;
 import com.silverithm.vehicleplacementsystem.repository.WorkTaskRepository;
 import com.silverithm.vehicleplacementsystem.util.PushPreview;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -56,6 +57,8 @@ public class ChatTaskService {
 
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     static final int WORK_CONTENT_CHARS = 200;
+    /** chat_message_task.work_content_auto 칸 크기 — 업무진행도 내용(300자)보다 작게 잘라 둔다 */
+    static final int AUTO_CONTENT_MAX = 260;
     private static final int NAME_MAX = 50;
 
     private final ChatMessageTaskRepository tasks;
@@ -70,6 +73,8 @@ public class ChatTaskService {
     private final ChatNotificationExecutor notificationExecutor;
     private final TeamDirectory teamDirectory;
     private final ApplicationEventPublisher events;
+    private final WorkTaskNotifier workNotifier;
+    private final com.silverithm.vehicleplacementsystem.repository.ChatRoomRepository rooms;
 
     // ───────────── 팀 ─────────────
 
@@ -132,18 +137,19 @@ public class ChatTaskService {
      * 업무진행도 쪽 생성 알림은 보내지 않는다 — 채팅 알림이 대신한다.
      */
     @Transactional
-    public ChatTaskDto createForMessage(Long messageId) {
+    public ChatTaskDto createForMessage(Long messageId, LocalDate dueDate) {
         ChatMessage message = messages.findById(messageId).orElse(null);
         if (message == null || message.getType() != ChatMessage.MessageType.TEXT
                 || Boolean.TRUE.equals(message.getIsDeleted()) || tasks.existsByMessageId(messageId)) {
             return null;
         }
         List<String> mentioned = currentMentions(message);
-        Long savedWorkId = newWorkTask(message, mentioned);
+        WorkTask work = newWorkTask(message, mentioned, dueDate);
         ChatMessageTask task = new ChatMessageTask(messageId, message.getChatRoom().getId(),
                 message.getChatRoom().getCompany().getId(), mentioned);
-        task.linkWorkTask(savedWorkId);
-        return ChatTaskDto.from(tasks.save(task));
+        task.linkWorkTask(work.getId());
+        task.rememberAutoContent(work.getContent());
+        return ChatTaskDto.from(tasks.save(task), work);
     }
 
     /** 글이 지금 부르고 있는, 방에 있는 팀 */
@@ -154,20 +160,38 @@ public class ChatTaskService {
                 teamsPresent(message.getChatRoom().getCompany().getId(), active));
     }
 
-    private Long newWorkTask(ChatMessage message, List<String> teams) {
+    private WorkTask newWorkTask(ChatMessage message, List<String> teams, LocalDate dueDate) {
         WorkTask work = new WorkTask(message.getChatRoom().getCompany(), message.getSenderId(),
                 clip(message.getSenderName()));
-        work.fill(workContent(teams, message.getContent()), "NORMAL", 0, null);
+        work.fill(workContent(teams, message.getContent()), "NORMAL", 0, dueDate);
         work.linkChatSource(message.getChatRoom().getId(), message.getId());
-        return workTasks.save(work).getId();
+        return workTasks.save(work);
+    }
+
+    /** 기한 글자 → 날짜. 비었거나 형식이 틀리거나 범위 밖이면 null (보낼 때는 조용히 무시) */
+    public static LocalDate parseDueLenient(String text) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        try {
+            LocalDate d = LocalDate.parse(text.strip());
+            return dueInRange(d) ? d : null;
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    private static boolean dueInRange(LocalDate d) {
+        LocalDate today = LocalDate.now(SEOUL);
+        return !(d.isBefore(today.minusYears(1)) || d.isAfter(today.plusYears(3)));
     }
 
     /**
-     * 업무로 만들기 — 이미 보낸 글을 보낸 사람·관리자가 업무로 올린다.
+     * 업무로 만들기 — 이미 보낸 글을 보낸 사람·관리자가 업무로 올린다. 기한은 선택.
      * '업무 아님'으로 뺀 글이면 되살린다(새 짝 업무). 그 팀 사람들에게 알린다(누른 사람 제외).
      */
     @Transactional
-    public ChatMessage makeTask(Long messageId, String callerId) {
+    public ChatMessage makeTask(Long messageId, String callerId, LocalDate dueDate) {
         Ctx c = contextWithoutTask(messageId, callerId);
         if (!(isRequester(c) || isAdmin(c))) {
             throw new CustomException("보낸 사람·관리자만 업무로 만들 수 있어요", HttpStatus.FORBIDDEN);
@@ -176,12 +200,15 @@ public class ChatTaskService {
         if (message.getType() != ChatMessage.MessageType.TEXT || Boolean.TRUE.equals(message.getIsDeleted())) {
             throw new CustomException("글로 된 메시지만 업무로 만들 수 있어요", HttpStatus.BAD_REQUEST);
         }
+        if (dueDate != null && !dueInRange(dueDate)) {
+            throw new CustomException("기한 날짜를 다시 확인해 주세요", HttpStatus.BAD_REQUEST);
+        }
         ChatMessageTask existing = tasks.findByMessageId(messageId).orElse(null);
         if (existing != null && !existing.isDismissed()) {
             throw new CustomException("이미 업무예요", HttpStatus.CONFLICT);
         }
         List<String> mentioned = currentMentions(message);
-        Long workId = newWorkTask(message, mentioned);
+        WorkTask work = newWorkTask(message, mentioned, dueDate);
         ChatMessageTask task = existing;
         if (task == null) {
             task = new ChatMessageTask(messageId, message.getChatRoom().getId(),
@@ -189,7 +216,8 @@ public class ChatTaskService {
         } else {
             task.revive(mentioned);
         }
-        task.linkWorkTask(workId);
+        task.linkWorkTask(work.getId());
+        task.rememberAutoContent(work.getContent());
         save(task);
         notifyTeamCalled(message, mentioned, c.caller().getUserName() + " — 업무로 올렸어요", c.caller().getUserId());
         return message;
@@ -200,8 +228,13 @@ public class ChatTaskService {
         if (messageIds.isEmpty()) {
             return Map.of();
         }
-        return tasks.findByMessageIdIn(messageIds).stream()
-                .collect(Collectors.toMap(ChatMessageTask::getMessageId, ChatTaskDto::from, (a, b) -> a));
+        List<ChatMessageTask> found = tasks.findByMessageIdIn(messageIds);
+        Map<Long, WorkTask> workById = workTasks
+                .findAllById(found.stream().map(ChatMessageTask::getWorkTaskId).filter(java.util.Objects::nonNull).toList())
+                .stream().collect(Collectors.toMap(WorkTask::getId, w -> w, (a, b) -> a));
+        return found.stream().collect(Collectors.toMap(ChatMessageTask::getMessageId,
+                t -> ChatTaskDto.from(t, t.getWorkTaskId() == null ? null : workById.get(t.getWorkTaskId())),
+                (a, b) -> a));
     }
 
     /** 방 참가자들이 속한 팀 전부 (중복 없이, 정렬 순서) */
@@ -216,7 +249,8 @@ public class ChatTaskService {
     static String workContent(List<String> teams, String content) {
         String text = content == null ? "" : content.strip();
         String clipped = text.length() > WORK_CONTENT_CHARS ? text.substring(0, WORK_CONTENT_CHARS) : text;
-        return teams.isEmpty() ? clipped : "[" + String.join("·", teams) + "] " + clipped;
+        String full = teams.isEmpty() ? clipped : "[" + String.join("·", teams) + "] " + clipped;
+        return full.length() > AUTO_CONTENT_MAX ? full.substring(0, AUTO_CONTENT_MAX) : full;
     }
 
     /**
@@ -271,8 +305,16 @@ public class ChatTaskService {
             task.changeTeams(currentMentions(message));
             save(task);
         }
-        withWorkTask(task, w -> w.fill(workContent(task.teamList(), message.getContent()), w.getImportance(),
-                w.getProgress(), w.getDueDate()));
+        // 업무진행도에서 사람이 내용을 고쳤으면(채팅이 쓴 것과 다르면) 건드리지 않는다
+        withWorkTask(task, w -> {
+            boolean untouched = task.getWorkContentAuto() == null || w.getContent().equals(task.getWorkContentAuto());
+            if (untouched) {
+                String content = workContent(task.teamList(), message.getContent());
+                w.fill(content, w.getImportance(), w.getProgress(), w.getDueDate());
+                task.rememberAutoContent(content);
+            }
+        });
+        save(task);
     }
 
     /** 팀을 부른 글·업무로 올린 글을 그 팀 사람들에게 — 행동한 사람 자신은 빠진다 */
@@ -337,8 +379,23 @@ public class ChatTaskService {
         return caller.getUserId().equals(m.getSenderId()); // 참조가 빈 옛 행
     }
 
-    private static boolean isAssignee(Ctx c) {
-        return c.caller().getUserId().equals(c.task().getAssigneeId());
+    /** 담당자 — 채팅이 기억하는 한 명이거나, 업무진행도에서 담당자로 적힌 누구든 */
+    private boolean isAssignee(Ctx c) {
+        String me = c.caller().getUserId();
+        return me.equals(c.task().getAssigneeId()) || assigneesOf(c.task()).containsKey(me);
+    }
+
+    /** 이 업무의 담당자들(id → 이름): 업무진행도 담당자 전부 + 채팅이 기억하는 담당자 */
+    private Map<String, String> assigneesOf(ChatMessageTask task) {
+        Map<String, String> result = new LinkedHashMap<>();
+        if (task.getWorkTaskId() != null) {
+            workTasks.findById(task.getWorkTaskId()).ifPresent(w ->
+                    w.getAssignees().forEach(a -> result.put(a.getPersonId(), a.getPersonName())));
+        }
+        if (task.getAssigneeId() != null) {
+            result.putIfAbsent(task.getAssigneeId(), task.getAssigneeName());
+        }
+        return result;
     }
 
     private static boolean isCompleter(Ctx c) {
@@ -392,18 +449,20 @@ public class ChatTaskService {
         ChatParticipant target = participants
                 .findActiveByRoomAndPerson(c.message().getChatRoom().getId(), ref.memberId(), ref.appUserId())
                 .orElseThrow(() -> new CustomException("이 방에 있는 사람에게만 전달할 수 있어요", HttpStatus.BAD_REQUEST));
-        String previousId = c.task().getAssigneeId();
-        String previousName = c.task().getAssigneeName();
+        Map<String, String> previous = assigneesOf(c.task());
         assign(c, target.getUserId(), target.getUserName());
 
         String callerName = c.caller().getUserName();
         notifyAfterCommit(target.getUserId(), target.getUserName(),
                 callerName + " — 업무를 맡겼어요", c.message(), c.caller().getUserId());
-        if (previousId != null && !previousId.equals(target.getUserId())) {
-            notifyAfterCommit(previousId, previousName,
-                    callerName + " — 업무를 " + target.getUserName() + "님에게 넘겼어요", c.message(),
-                    c.caller().getUserId());
-        }
+        // 전달은 담당을 통째로 넘기는 것 — 이전 담당자 모두에게 알린다(누른 사람·받은 사람 제외)
+        previous.forEach((prevId, prevName) -> {
+            if (!prevId.equals(target.getUserId())) {
+                notifyAfterCommit(prevId, prevName,
+                        callerName + " — 업무를 " + target.getUserName() + "님에게 넘겼어요", c.message(),
+                        c.caller().getUserId());
+            }
+        });
         return c.message();
     }
 
@@ -423,22 +482,25 @@ public class ChatTaskService {
         if (!allowed) {
             throw new CustomException("담당자·요청한 사람·관리자만 완료할 수 있어요", HttpStatus.FORBIDDEN);
         }
-        String assigneeId = c.task().getAssigneeId();
-        String assigneeName = c.task().getAssigneeName();
+        Map<String, String> assignees = open ? Map.of() : assigneesOf(c.task()); // 끝낸 사람이 곧 담당자면 따로 알릴 사람이 없다
         if (open) {
             assign(c, c.caller().getUserId(), c.caller().getUserName());
-            assigneeId = null; // 끝낸 사람이 곧 담당자 — 따로 알릴 사람이 없다
         }
         c.task().complete(c.caller().getUserId(), clip(c.caller().getUserName()), LocalDateTime.now(SEOUL));
+        withWorkTask(c.task(), w -> {
+            c.task().rememberProgressBeforeDone(w.getProgress());
+            w.changeProgress(WorkTask.DONE);
+        });
         save(c.task());
-        withWorkTask(c.task(), w -> w.changeProgress(WorkTask.DONE));
 
         String title = c.caller().getUserName() + " — 업무를 완료했어요";
         notifyRequester(c, title);
         String requesterId = c.message().getSenderId();
-        if (assigneeId != null && !assigneeId.equals(requesterId)) {
-            notifyAfterCommit(assigneeId, assigneeName, title, c.message(), c.caller().getUserId());
-        }
+        assignees.forEach((id, name) -> {
+            if (!id.equals(requesterId)) {
+                notifyAfterCommit(id, name, title, c.message(), c.caller().getUserId());
+            }
+        });
         return c.message();
     }
 
@@ -452,19 +514,18 @@ public class ChatTaskService {
         if (!(isCompleter(c) || isAssignee(c) || isRequester(c) || isAdmin(c))) {
             throw new CustomException("완료한 사람·담당자·요청한 사람·관리자만 되돌릴 수 있어요", HttpStatus.FORBIDDEN);
         }
-        String assigneeId = c.task().getAssigneeId();
-        String assigneeName = c.task().getAssigneeName();
-        String completerId = c.task().getCompletedById();
-        String completerName = c.task().getCompletedByName();
+        Map<String, String> recipients = new LinkedHashMap<>(assigneesOf(c.task()));
+        if (c.task().getCompletedById() != null) {
+            recipients.putIfAbsent(c.task().getCompletedById(), c.task().getCompletedByName());
+        }
+        // 완료하기 전 수행도로 돌려놓는다(80%였으면 80%) — 모르면 0
+        int restore = c.task().getProgressBeforeDone() == null ? 0 : c.task().getProgressBeforeDone();
         c.task().reopen();
         save(c.task());
-        withWorkTask(c.task(), w -> w.changeProgress(0));
+        withWorkTask(c.task(), w -> w.changeProgress(restore));
 
         String title = c.caller().getUserName() + " — 업무 완료를 되돌렸어요";
-        notifyAfterCommit(assigneeId, assigneeName, title, c.message(), c.caller().getUserId());
-        if (completerId != null && !completerId.equals(assigneeId)) {
-            notifyAfterCommit(completerId, completerName, title, c.message(), c.caller().getUserId());
-        }
+        recipients.forEach((id, name) -> notifyAfterCommit(id, name, title, c.message(), c.caller().getUserId()));
         return c.message();
     }
 
@@ -537,6 +598,13 @@ public class ChatTaskService {
      */
     @Transactional
     public void syncFromWorkTask(WorkTask work, boolean wasDone, String callerId, String callerName) {
+        syncFromWorkTask(work, wasDone, null, callerId, callerName);
+    }
+
+    /** @param previousProgress 고치기 전 수행도 — 100이 될 때 '완료하기 직전 수행도'로 남긴다(모르면 null) */
+    @Transactional
+    public void syncFromWorkTask(WorkTask work, boolean wasDone, Integer previousProgress, String callerId,
+                                 String callerName) {
         ChatMessageTask task = linkedTask(work);
         if (task == null || task.isDismissed()) {
             return;
@@ -545,7 +613,8 @@ public class ChatTaskService {
         LocalDateTime now = LocalDateTime.now(SEOUL);
 
         var first = work.getAssignees().stream().findFirst().orElse(null);
-        if (first != null && !first.getPersonId().equals(task.getAssigneeId())) {
+        // 채팅이 기억하는 담당자가 여전히 담당자 중 한 명이면 그대로 둔다(둘째 담당자가 맡았을 때 첫째로 뒤바뀌지 않게)
+        if (first != null && !work.isAssignee(task.getAssigneeId())) {
             task.syncAssignee(first.getPersonId(), clip(first.getPersonName()), clip(callerName), now);
             changed = true;
         } else if (first == null && task.getAssigneeId() != null) {
@@ -554,6 +623,7 @@ public class ChatTaskService {
         }
         if (work.isDone() && !task.isDone()) {
             task.complete(callerId, clip(callerName), now);
+            task.rememberProgressBeforeDone(previousProgress);
             changed = true;
         } else if (!work.isDone() && wasDone && task.isDone()) {
             task.reopen();
@@ -561,8 +631,9 @@ public class ChatTaskService {
         }
         if (changed) {
             save(task);
-            events.publishEvent(new ChatTaskChangedEvent(task.getMessageId()));
         }
+        // 담당자·수행도·기한·내용이 바뀐 것은 모두 채팅 띠에 보이므로 늘 알린다
+        events.publishEvent(new ChatTaskChangedEvent(task.getMessageId()));
     }
 
     /** 업무진행도에서 짝 업무를 지웠다 — 채팅 업무는 '업무 아님'이 된다 (글과 단추는 사라지고 업무만 빠진다) */
@@ -638,6 +709,10 @@ public class ChatTaskService {
         if (userId == null || userId.equals(actorId)) {
             return;
         }
+        if (!isInRoom(userId, message)) {
+            notifyAsWorkTask(userId, userName, title, message);
+            return;
+        }
         Runnable send = () -> notificationExecutor.execute(() -> {
             try {
                 String token = people.fcmTokenOf(userId).orElse("");
@@ -671,6 +746,38 @@ public class ChatTaskService {
         } else {
             send.run();
         }
+    }
+
+    /** 업무진행도에서 담당자가 된 사람은 채팅방에 없을 수 있다 */
+    private boolean isInRoom(String userId, ChatMessage message) {
+        ChatPersonRef ref = ChatPersonRef.of(userId);
+        return participants.findActiveByRoomAndPerson(message.getChatRoom().getId(), ref.memberId(), ref.appUserId())
+                .isPresent();
+    }
+
+    /** 방에 없는 사람에게는 채팅 알림 대신 업무진행도 알림 — 눌러도 들어갈 수 없는 방을 열지 않게 */
+    private void notifyAsWorkTask(String userId, String userName, String title, ChatMessage message) {
+        Long workId = tasks.findByMessageId(message.getId()).map(ChatMessageTask::getWorkTaskId).orElse(null);
+        if (workId == null) {
+            return;
+        }
+        workNotifier.sendAfterCommit(List.of(new WorkTaskNotifier.Message(userId, userName, title,
+                PushPreview.of(message.getDisplayContent()), workId)));
+    }
+
+    /** 업무진행도 항목의 '채팅에서 보기' — 방 이름과, 보는 사람이 그 방 참가자인지 */
+    public record SourceRoom(String name, boolean canOpen) {
+    }
+
+    @Transactional(readOnly = true)
+    public Map<Long, SourceRoom> sourceRooms(Collection<Long> roomIds, String callerId) {
+        Map<Long, SourceRoom> result = new HashMap<>();
+        ChatPersonRef ref = ChatPersonRef.of(callerId);
+        for (Long roomId : new LinkedHashSet<>(roomIds)) {
+            rooms.findById(roomId).ifPresent(room -> result.put(roomId, new SourceRoom(room.getName(),
+                    participants.findActiveByRoomAndPerson(roomId, ref.memberId(), ref.appUserId()).isPresent())));
+        }
+        return result;
     }
 
     // ───────────── 멘션 대상 ─────────────

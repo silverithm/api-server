@@ -29,6 +29,11 @@ public class WorkTaskController {
         return Map.of("tasks", service.list());
     }
 
+    @GetMapping("/{id}")
+    public WorkTaskDto.View get(@PathVariable Long id) {
+        return service.get(id);
+    }
+
     @PostMapping
     public WorkTaskDto.View create(@RequestBody WorkTaskDto.Input input) {
         return service.create(input);

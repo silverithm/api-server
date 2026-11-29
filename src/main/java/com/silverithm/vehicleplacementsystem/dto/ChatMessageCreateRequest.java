@@ -59,4 +59,7 @@ public class ChatMessageCreateRequest {
 
     /** 팀을 불렀을 때 업무로도 올릴지. 없거나 false면 그냥 호출(알림)이다 — 구버전 앱은 보내지 않는다 */
     private Boolean asTask;
+
+    /** asTask일 때만 쓰는 업무 기한 "yyyy-MM-dd". 형식이 틀리거나 너무 먼 날짜는 무시한다 */
+    private String taskDueDate;
 }
