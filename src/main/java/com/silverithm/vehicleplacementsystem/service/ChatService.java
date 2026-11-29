@@ -747,9 +747,9 @@ public class ChatService {
         }
         chatSendMetrics.stored();
 
-        // 팀을 불렀으면 업무를 만든다 — 방송·알림보다 먼저여야 둘 다 업무를 알고 나간다.
+        // 보낸 사람이 업무로 등록했으면 업무를 만든다 — 방송·알림보다 먼저여야 둘 다 업무를 알고 나간다.
         // 업무 만들기가 실패해도 메시지는 이미 저장됐으므로 글은 그대로 나간다.
-        createTaskFor(dto);
+        createTaskFor(dto, request.getAsTask());
 
         // 커밋된 뒤에 방송한다 — 되돌아간 메시지가 상대 화면에 뜨는 일이 없도록.
         ChatWebSocketMessage wsMessage = ChatWebSocketMessage.messageEvent(roomId, dto);
@@ -776,8 +776,8 @@ public class ChatService {
         }
     }
 
-    private void createTaskFor(ChatMessageDTO dto) {
-        if (chatTaskService == null) {
+    private void createTaskFor(ChatMessageDTO dto, Boolean asTask) {
+        if (chatTaskService == null || !Boolean.TRUE.equals(asTask)) {
             return;
         }
         try {
@@ -798,7 +798,7 @@ public class ChatService {
     }
 
     /**
-     * 글에 붙은 업무를 바꾼다 — action: take(내가 할게요) | assign(전달) | complete | reopen | dismiss(업무 아님).
+     * 글에 붙은 업무를 바꾼다 — action: take(내가 할게요) | assign(전달) | complete | reopen | dismiss(업무 아님) | make(업무로 만들기).
      * 바뀐 글을 방 전체에 TASK_UPDATED로 알리고, 같은 글을 돌려준다.
      */
     @Transactional
@@ -814,6 +814,7 @@ public class ChatService {
                 case "complete" -> chatTaskService.complete(messageId, callerChatUserId);
                 case "reopen" -> chatTaskService.reopen(messageId, callerChatUserId);
                 case "dismiss" -> chatTaskService.dismiss(messageId, callerChatUserId);
+                case "make" -> chatTaskService.makeTask(messageId, callerChatUserId);
                 default -> throw new CustomException("알 수 없는 동작이에요", HttpStatus.BAD_REQUEST);
             };
         } catch (org.springframework.dao.OptimisticLockingFailureException e) {
@@ -1659,7 +1660,7 @@ public class ChatService {
                             .title(mentioned
                                     ? sender + " — 나를 호출했어요"
                                     : calledTeam != null
-                                    ? sender + " — " + ChatTaskService.withObjectParticle(calledTeam) + " 호출했어요"
+                                    ? sender + " — " + calledTeam
                                     : sender)
                             .message(PushPreview.of(batchBody(message, batchCount)))
                             .recipientUserId(participant.getUserId())

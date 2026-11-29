@@ -205,6 +205,13 @@ class ChatTeamTaskTest {
                 .senderName(sender).type("TEXT").content(content).clientMessageId("c-" + System.nanoTime()).build());
     }
 
+    /** 업무로 등록해서 보낸다 */
+    private ChatMessageDTO sendTask(String sender, String content) {
+        return chatService.sendMessage(roomId, ChatMessageCreateRequest.builder().senderId(id.get(sender))
+                .senderName(sender).type("TEXT").content(content).asTask(true)
+                .clientMessageId("c-" + System.nanoTime()).build());
+    }
+
     private List<FCMNotificationRequestDTO> pushes() {
         ArgumentCaptor<FCMNotificationRequestDTO> cap = ArgumentCaptor.forClass(FCMNotificationRequestDTO.class);
         verify(notificationService, org.mockito.Mockito.atLeast(0)).sendAndSaveNotification(cap.capture());
@@ -244,7 +251,7 @@ class ChatTeamTaskTest {
     @Test
     @DisplayName("팀을 부르면 업무가 생기고 — 방송되는 글과 돌려주는 글에 task가 실린다")
     void teamMentionCreatesTask() {
-        ChatMessageDTO dto = send("김사무", "@요양팀 오늘 목욕 순서 확인 부탁해요 @김복순");
+        ChatMessageDTO dto = sendTask("김사무", "@요양팀 오늘 목욕 순서 확인 부탁해요 @김복순");
 
         assertThat(dto.getTask()).isNotNull();
         assertThat(dto.getTask().status()).isEqualTo("OPEN");
@@ -271,28 +278,70 @@ class ChatTeamTaskTest {
     @DisplayName("긴 글은 업무 내용에 200자까지만 — 부서가 있으면 직책 대신 그 팀으로 불린다")
     void longContentAndDepartmentTeam() {
         String longText = "@야간팀 " + "가".repeat(400);
-        send("김사무", longText);
+        sendTask("김사무", longText);
         assertThat(onlyWorkTask().getContent()).hasSize("[야간팀] ".length() + 200);
     }
 
     @Test
-    @DisplayName("방에 없는 팀·팀 이름이 없는 글·사진은 업무가 생기지 않는다")
-    void noTaskCases() {
-        assertThat(send("김사무", "@간호팀 약 확인").getTask()).isNull();   // 간호사는 이 방에 없다
+    @DisplayName("asTask 없이 보내면 팀을 불러도 업무가 없다 — 사진은 asTask여도 업무가 없다")
+    void noTaskUnlessChosen() {
+        assertThat(send("김사무", "@요양팀 약 확인").getTask()).isNull();
         assertThat(send("김사무", "그냥 인사").getTask()).isNull();
-        assertThat(send("김사무", "@사무팀장님 확인").getTask()).isNull();
+        ChatMessageDTO off = chatService.sendMessage(roomId, ChatMessageCreateRequest.builder()
+                .senderId(id.get("김사무")).senderName("김사무").type("TEXT").content("@요양팀 확인").asTask(false)
+                .clientMessageId("off").build());
+        assertThat(off.getTask()).isNull();
         ChatMessageDTO image = chatService.sendMessage(roomId, ChatMessageCreateRequest.builder()
                 .senderId(id.get("김사무")).senderName("김사무").type("IMAGE").content("@요양팀").fileUrl("x.png")
-                .clientMessageId("img").build());
+                .asTask(true).clientMessageId("img").build());
         assertThat(image.getTask()).isNull();
         assertThat(workTaskRepository.count()).isZero();
         assertThat(taskRepository.count()).isZero();
     }
 
     @Test
+    @DisplayName("asTask로 보냈는데 부른 팀이 없어도(방에 없는 팀·팀 이름 없음) 업무는 생긴다 — 팀은 빈 목록")
+    void taskWithoutTeams() {
+        ChatMessageDTO none = sendTask("김사무", "이거 같이 정리해요");
+        assertThat(none.getTask()).isNotNull();
+        assertThat(none.getTask().status()).isEqualTo("OPEN");
+        assertThat(none.getTask().teams()).isEmpty();
+        assertThat(taskRepository.findByMessageId(none.getId()).orElseThrow().getTeams()).isEmpty();
+        assertThat(onlyWorkTask().getContent()).isEqualTo("이거 같이 정리해요");
+        assertThat(pushes()).isNotEmpty().allSatisfy(p -> assertThat(p.getTitle()).doesNotContain("호출"));
+
+        ChatMessageDTO absent = sendTask("김사무", "@간호팀 약 확인"); // 간호사는 이 방에 없다
+        assertThat(absent.getTask().teams()).isEmpty();
+        assertThat(sendTask("김사무", "@사무팀장님 확인").getTask().teams()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("asTask 없이 팀을 불러도 팀원은 '호출했어요' 푸시를 받는다 — 업무 없이")
+    void plainCallPushesWithoutTask() {
+        ChatMessageDTO dto = send("김사무", "@요양팀 오늘 수고 많으셨어요");
+        assertThat(dto.getTask()).isNull();
+        assertThat(taskRepository.count()).isZero();
+        for (String m : List.of("박요양", "최팀장")) {
+            assertThat(pushTo(m).getTitle()).endsWith("— 요양팀을 호출했어요");
+        }
+        assertThat(pushTo("정조리").getTitle()).doesNotContain("호출");
+    }
+
+    @Test
+    @DisplayName("asTask로 보내면 팀원 푸시 제목이 '요양팀에 업무를 올렸어요' — 사람마다 한 번")
+    void taskCallPushTitle() {
+        sendTask("김사무", "@요양팀 목욕 순서 확인");
+        assertThat(pushes()).hasSize(5);
+        for (String m : List.of("박요양", "최팀장")) {
+            assertThat(pushTo(m).getTitle()).isEqualTo("김사무(사무원) — 요양팀에 업무를 올렸어요");
+        }
+        assertThat(pushTo("정조리").getTitle()).doesNotContain("업무를");
+    }
+
+    @Test
     @DisplayName("업무진행도의 생성 알림(WORK_TASK)은 나가지 않는다 — 채팅 알림만")
     void noWorkTaskCreatePush() {
-        send("김사무", "@요양팀 확인");
+        sendTask("김사무", "@요양팀 확인");
         assertThat(pushes()).isNotEmpty().allSatisfy(p -> assertThat(p.getType()).isEqualTo("CHAT"));
     }
 
@@ -336,7 +385,7 @@ class ChatTeamTaskTest {
     @Test
     @DisplayName("내가 할게요 → 담당자가 되고 업무진행도 담당자도 따라온다, TASK_UPDATED가 방송된다")
     void take() {
-        ChatMessageDTO sent = send("김사무", "@요양팀 목욕 확인");
+        ChatMessageDTO sent = sendTask("김사무", "@요양팀 목욕 확인");
         ChatMessageDTO taken = chatService.changeTask(sent.getId(), "take", id.get("박요양"), null);
 
         assertThat(taken.getTask().status()).isEqualTo("ASSIGNED");
@@ -363,7 +412,7 @@ class ChatTeamTaskTest {
     @Test
     @DisplayName("전달 — 방 참가자에게만, 이름은 서버가 찾고, 받은 사람에게 '업무를 맡겼어요' 알림")
     void assign() {
-        ChatMessageDTO sent = send("김사무", "@요양팀 목욕 확인");
+        ChatMessageDTO sent = sendTask("김사무", "@요양팀 목욕 확인");
         org.mockito.Mockito.clearInvocations(notificationService);
 
         ChatMessageDTO assigned = chatService.changeTask(sent.getId(), "assign", id.get("박요양"), id.get("최팀장"));
@@ -395,7 +444,7 @@ class ChatTeamTaskTest {
     @Test
     @DisplayName("완료 → DONE, 수행도 100·완료 시각, 처음 보낸 사람에게 알림. 보낸 사람이 직접 끝내면 알림 없음")
     void completeAndReopen() {
-        ChatMessageDTO sent = send("김사무", "@요양팀 목욕 확인");
+        ChatMessageDTO sent = sendTask("김사무", "@요양팀 목욕 확인");
         chatService.changeTask(sent.getId(), "take", id.get("박요양"), null);
         org.mockito.Mockito.clearInvocations(notificationService);
 
@@ -433,7 +482,7 @@ class ChatTeamTaskTest {
     @Test
     @DisplayName("아무도 안 맡은 업무를 팀원이 끝내면 그 사람이 담당자도 된다 — 되돌리면 ASSIGNED")
     void completerBecomesAssignee() {
-        ChatMessageDTO sent = send("김사무", "@요양팀 목욕 확인");
+        ChatMessageDTO sent = sendTask("김사무", "@요양팀 목욕 확인");
         ChatMessageDTO done = chatService.changeTask(sent.getId(), "complete", id.get("최팀장"), null);
         assertThat(done.getTask().assigneeId()).isEqualTo(id.get("최팀장"));
         assertThat(done.getTask().completedById()).isEqualTo(id.get("최팀장"));
@@ -445,7 +494,7 @@ class ChatTeamTaskTest {
     @Test
     @DisplayName("방 참가자가 아니면 403, 업무가 없는 글은 404, 알 수 없는 동작은 400")
     void guards() {
-        ChatMessageDTO sent = send("김사무", "@요양팀 목욕 확인");
+        ChatMessageDTO sent = sendTask("김사무", "@요양팀 목욕 확인");
         ChatMessageDTO plain = send("김사무", "그냥 인사");
         assertThatThrownBy(() -> chatService.changeTask(sent.getId(), "take", id.get("이간호"), null))
                 .isInstanceOfSatisfying(CustomException.class,
@@ -461,7 +510,7 @@ class ChatTeamTaskTest {
     @Test
     @DisplayName("글을 지우면 업무와 업무진행도의 짝 업무도 사라진다")
     void deleteMessageRemovesTask() {
-        ChatMessageDTO sent = send("김사무", "@요양팀 목욕 확인");
+        ChatMessageDTO sent = sendTask("김사무", "@요양팀 목욕 확인");
         assertThat(workTaskRepository.count()).isEqualTo(1);
 
         // 실서비스에서는 ChatService.deleteMessage가 @Transactional이다 — 직접 조립한 객체라 트랜잭션을 씌운다
@@ -476,8 +525,8 @@ class ChatTeamTaskTest {
     @Test
     @DisplayName("방을 지우면 그 방의 업무와 업무진행도의 짝 업무도 사라진다 — 다른 방 업무는 남는다")
     void deleteRoomRemovesTasks() {
-        send("김사무", "@요양팀 목욕 확인");
-        send("김사무", "@사무팀 서류");
+        sendTask("김사무", "@요양팀 목욕 확인");
+        sendTask("김사무", "@사무팀 서류");
         Long otherRoomId = new TransactionTemplate(txManager).execute(s -> {
             Company company = companyRepository.findById(companyId).orElseThrow();
             ChatRoom other = chatRoomRepository.save(ChatRoom.builder().name("다른방").company(company)
@@ -489,7 +538,7 @@ class ChatTeamTaskTest {
             return other.getId();
         });
         chatService.sendMessage(otherRoomId, ChatMessageCreateRequest.builder().senderId(id.get("김사무"))
-                .senderName("김사무").type("TEXT").content("@요양팀 다른 방").clientMessageId("o1").build());
+                .senderName("김사무").type("TEXT").content("@요양팀 다른 방").asTask(true).clientMessageId("o1").build());
         assertThat(taskRepository.count()).isEqualTo(3);
 
         // 방 삭제는 관리자만 — 사용자 이름으로 관리자임을 확인한다
@@ -515,7 +564,7 @@ class ChatTeamTaskTest {
     }
 
     private ChatMessageDTO task(String content) {
-        return send("김사무", content);
+        return sendTask("김사무", content);
     }
 
     private void joinAdmin() {
@@ -718,39 +767,20 @@ class ChatTeamTaskTest {
     }
 
     @Test
-    @DisplayName("B3 업무가 없던 글을 고쳐 방에 있는 팀을 부르면 업무가 생기고 그 팀원에게만 알린다(보낸 사람 제외)")
-    void editCreatesTask() {
+    @DisplayName("E 업무가 없는 글을 고쳐 팀을 불러도 업무가 생기지 않고 푸시도 없다")
+    void editNeverCreatesTask() {
         ChatMessageDTO sent = send("김사무", "그냥 인사");
-        assertThat(taskRepository.count()).isZero();
         org.mockito.Mockito.clearInvocations(notificationService, messagingTemplate);
 
         edit(sent, "김사무", "@요양팀 목욕 확인 부탁해요");
 
-        ChatMessageTask task = taskRepository.findByMessageId(sent.getId()).orElseThrow();
-        assertThat(task.teamList()).containsExactly("요양팀");
-        assertThat(task.getStatus()).isEqualTo("OPEN");
-        assertThat(onlyWorkTask().getContent()).isEqualTo("[요양팀] @요양팀 목욕 확인 부탁해요");
-        assertThat(pushes()).extracting(FCMNotificationRequestDTO::getRecipientUserId)
-                .containsExactlyInAnyOrder(id.get("박요양"), id.get("최팀장"));
-        // 글 알림과 같은 제목 — 보낸 사람은 직책과 함께
-        assertThat(pushTo("박요양").getTitle()).isEqualTo("김사무(사무원) — 요양팀을 호출했어요");
-        assertThat(pushTo("박요양").getType()).isEqualTo("CHAT");
-        assertThat(pushTo("김사무")).isNull();
-        // 수정 방송의 글에 task가 실려 있다
-        ArgumentCaptor<Object> payload = ArgumentCaptor.forClass(Object.class);
-        verify(messagingTemplate, atLeastOnce()).convertAndSend(eq("/topic/chat/" + roomId), payload.capture());
-        ChatWebSocketMessage editEvent = payload.getAllValues().stream().map(o -> (ChatWebSocketMessage) o)
-                .filter(w -> "EDIT".equals(w.getType())).findFirst().orElseThrow();
-        assertThat(editEvent.getMessage().getTask().teams()).containsExactly("요양팀");
-
-        // 방에 없는 팀(간호팀)을 불러도 업무는 생기지 않는다
-        ChatMessageDTO other = send("김사무", "인사 2");
-        edit(other, "김사무", "@간호팀 약 확인");
-        assertThat(taskRepository.findByMessageId(other.getId())).isEmpty();
+        assertThat(taskRepository.findByMessageId(sent.getId())).isEmpty();
+        assertThat(workTaskRepository.count()).isZero();
+        assertThat(pushes()).isEmpty();
     }
 
     @Test
-    @DisplayName("B3 OPEN 업무는 고친 글에 맞춰 팀과 짝 업무 내용이 바뀌고, 팀이 없어지면 업무와 짝 업무가 지워진다")
+    @DisplayName("E OPEN 업무는 고친 글에 맞춰 팀·짝 업무 내용이 바뀌고, 팀이 없어져도 업무는 남는다")
     void editOpenTask() {
         ChatMessageDTO sent = task("@요양팀 첫 글");
         edit(sent, "김사무", "@사무팀 서류 정리");
@@ -763,9 +793,13 @@ class ChatTeamTaskTest {
                 .containsExactly("요양팀", "사무팀");
         assertThat(onlyWorkTask().getContent()).hasSize("[요양팀·사무팀] ".length() + 200);
 
+        org.mockito.Mockito.clearInvocations(notificationService);
         edit(sent, "김사무", "생각해 보니 그냥 인사");
-        assertThat(taskRepository.findByMessageId(sent.getId())).isEmpty();
-        assertThat(workTaskRepository.count()).isZero();
+        ChatMessageTask kept = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+        assertThat(kept.getStatus()).isEqualTo("OPEN");
+        assertThat(kept.teamList()).isEmpty();
+        assertThat(onlyWorkTask().getContent()).isEqualTo("생각해 보니 그냥 인사");
+        assertThat(pushes()).isEmpty();
     }
 
     @Test
@@ -801,6 +835,101 @@ class ChatTeamTaskTest {
         assertThat(statusOf(sent.getId())).isEqualTo("DISMISSED");
         assertThat(workTaskRepository.count()).isZero();
         assertThat(pushes()).isEmpty();
+    }
+
+    // ───────────── E 업무로 만들기 ─────────────
+
+    @Test
+    @DisplayName("E 업무로 만들기 — 보낸 사람이 누르면 업무·짝 업무가 생기고 TASK_UPDATED 방송, 그 팀원에게만 알림(누른 사람 제외)")
+    void makeTask() {
+        ChatMessageDTO sent = send("김사무", "@요양팀 목욕 순서 확인 부탁해요");
+        assertThat(sent.getTask()).isNull();
+        org.mockito.Mockito.clearInvocations(notificationService, messagingTemplate);
+
+        ChatMessageDTO dto = chatService.changeTask(sent.getId(), "make", id.get("김사무"), null);
+
+        assertThat(dto.getId()).isEqualTo(sent.getId());
+        assertThat(dto.getTask().status()).isEqualTo("OPEN");
+        assertThat(dto.getTask().teams()).containsExactly("요양팀");
+        assertThat(onlyWorkTask().getContent()).isEqualTo("[요양팀] @요양팀 목욕 순서 확인 부탁해요");
+        assertThat(onlyWorkTask().getSourceChatMessageId()).isEqualTo(sent.getId());
+        ChatWebSocketMessage ws = lastTaskUpdated();
+        assertThat(ws.getMessage().getId()).isEqualTo(sent.getId());
+        assertThat(ws.getMessage().getTask().teams()).containsExactly("요양팀");
+
+        assertThat(pushes()).extracting(FCMNotificationRequestDTO::getRecipientUserId)
+                .containsExactlyInAnyOrder(id.get("박요양"), id.get("최팀장"));
+        FCMNotificationRequestDTO p = pushTo("박요양");
+        assertThat(p.getTitle()).isEqualTo("김사무 — 업무로 올렸어요");
+        assertThat(p.getType()).isEqualTo("CHAT");
+        assertThat(p.getRelatedEntityId()).isEqualTo(roomId);
+        assertThat(p.getData()).containsEntry("messageId", String.valueOf(sent.getId()));
+        assertThat(pushTo("김사무")).isNull();
+    }
+
+    @Test
+    @DisplayName("E 업무로 만들기 — 팀 없는 글도 된다(팀 빈 목록, 알림 없음). 관리자도 누를 수 있다")
+    void makeTaskWithoutTeamsAndAdmin() {
+        joinAdmin();
+        ChatMessageDTO sent = send("김사무", "이거 같이 정리해요");
+        org.mockito.Mockito.clearInvocations(notificationService);
+
+        ChatMessageDTO dto = chatService.changeTask(sent.getId(), "make", id.get("원장"), null);
+        assertThat(dto.getTask().teams()).isEmpty();
+        assertThat(dto.getTask().status()).isEqualTo("OPEN");
+        assertThat(onlyWorkTask().getContent()).isEqualTo("이거 같이 정리해요");
+        assertThat(pushes()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("E 업무로 만들기 권한·검사 — 남은 403, 사진·지운 글 400, 이미 업무면 409(맡은·끝난 것도)")
+    void makeTaskGuards() {
+        joinAdmin();
+        ChatMessageDTO sent = send("김사무", "@요양팀 확인");
+        assertDenied(403, "보낸 사람·관리자만 업무로 만들 수 있어요", () -> call(sent.getId(), "make", "박요양", null));
+        assertDenied(403, "보낸 사람·관리자만 업무로 만들 수 있어요", () -> call(sent.getId(), "make", "최팀장", null));
+        assertThat(taskRepository.count()).isZero();
+
+        ChatMessageDTO image = chatService.sendMessage(roomId, ChatMessageCreateRequest.builder()
+                .senderId(id.get("김사무")).senderName("김사무").type("IMAGE").content("x").fileUrl("x.png")
+                .clientMessageId("img-make").build());
+        assertDenied(400, "글로 된 메시지만 업무로 만들 수 있어요", () -> call(image.getId(), "make", "김사무", null));
+        ChatMessageDTO gone = send("김사무", "곧 지울 글");
+        deleteMessage(gone);
+        assertDenied(400, "글로 된 메시지만 업무로 만들 수 있어요", () -> call(gone.getId(), "make", "김사무", null));
+
+        call(sent.getId(), "make", "김사무", null);
+        assertDenied(409, "이미 업무예요", () -> call(sent.getId(), "make", "김사무", null));
+        call(sent.getId(), "take", "박요양", null);
+        assertDenied(409, "이미 업무예요", () -> call(sent.getId(), "make", "원장", null));
+        call(sent.getId(), "complete", "박요양", null);
+        assertDenied(409, "이미 업무예요", () -> call(sent.getId(), "make", "김사무", null));
+        assertThat(workTaskRepository.count()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("E '업무 아님'으로 뺀 글은 업무로 만들기로 되살아난다 — OPEN, 담당자 비움, 새 짝 업무, 알림")
+    void makeTaskRevivesDismissed() {
+        ChatMessageDTO sent = sendTask("김사무", "@요양팀 수고 많으셨어요");
+        Long firstTaskId = taskRepository.findByMessageId(sent.getId()).orElseThrow().getId();
+        call(sent.getId(), "dismiss", "김사무", null);
+        assertThat(workTaskRepository.count()).isZero();
+        org.mockito.Mockito.clearInvocations(notificationService, messagingTemplate);
+
+        ChatMessageDTO dto = chatService.changeTask(sent.getId(), "make", id.get("김사무"), null);
+
+        assertThat(dto.getTask().status()).isEqualTo("OPEN");
+        assertThat(dto.getTask().assigneeId()).isNull();
+        ChatMessageTask row = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+        assertThat(row.getId()).isEqualTo(firstTaskId); // 같은 행을 되살렸다
+        assertThat(row.getWorkTaskId()).isNotNull();
+        assertThat(onlyWorkTask().getId()).isEqualTo(row.getWorkTaskId());
+        assertThat(lastTaskUpdated().getMessage().getTask().status()).isEqualTo("OPEN");
+        assertThat(pushes()).extracting(FCMNotificationRequestDTO::getRecipientUserId)
+                .containsExactlyInAnyOrder(id.get("박요양"), id.get("최팀장"));
+        // 되살린 뒤에는 다시 맡기·완료가 된다
+        call(sent.getId(), "take", "박요양", null);
+        assertThat(statusOf(sent.getId())).isEqualTo("ASSIGNED");
     }
 
     // ───────────── B4 업무진행도 ↔ 채팅 ─────────────
@@ -1104,7 +1233,7 @@ class ChatTeamTaskTest {
     @Test
     @DisplayName("메시지 목록과 검색에도 task가 실린다 — 업무 없는 글은 null")
     void historyCarriesTask() {
-        ChatMessageDTO withTask = send("김사무", "@요양팀 목욕 확인");
+        ChatMessageDTO withTask = sendTask("김사무", "@요양팀 목욕 확인");
         ChatMessageDTO plain = send("김사무", "목욕 인사");
         chatService.changeTask(withTask.getId(), "take", id.get("박요양"), null);
 
@@ -1173,12 +1302,12 @@ class ChatTeamTaskTest {
         assertThat(targets.teams().get(4).members()).extracting("name").containsExactly("한대표");
 
         // 새 팀도 부를 수 있다 — 팀 호출 알림도 그 팀 사람에게
-        ChatMessageDTO sent = send("김사무", "@새벽팀 문 잠금 확인");
+        ChatMessageDTO sent = sendTask("김사무", "@새벽팀 문 잠금 확인");
         assertThat(sent.getTask()).isNotNull();
         assertThat(sent.getTask().teams()).containsExactly("새벽팀");
-        assertThat(pushTo("한대표").getTitle()).endsWith("— 새벽팀을 호출했어요");
+        assertThat(pushTo("한대표").getTitle()).endsWith("— 새벽팀에 업무를 올렸어요");
         // 겸임한 박요양은 지원팀 호출에도 요양팀 호출에도 불린다
-        ChatMessageDTO support = send("김사무", "@지원팀 식자재 확인");
+        ChatMessageDTO support = sendTask("김사무", "@지원팀 식자재 확인");
         assertThat(support.getTask().teams()).containsExactly("지원팀");
         // 사무팀을 팀 없음으로 만들면(팀 지움) 더는 부를 수 없다
         new TransactionTemplate(txManager).executeWithoutResult(s ->
@@ -1196,7 +1325,7 @@ class ChatTeamTaskTest {
     @DisplayName("JSON 필드 이름이 약속과 같다")
     void jsonFieldNames() throws Exception {
         ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
-        ChatMessageDTO sent = send("김사무", "@요양팀 목욕 확인");
+        ChatMessageDTO sent = sendTask("김사무", "@요양팀 목욕 확인");
         ChatMessageDTO taken = chatService.changeTask(sent.getId(), "take", id.get("박요양"), null);
 
         JsonNode msg = mapper.readTree(mapper.writeValueAsString(taken));
@@ -1222,7 +1351,7 @@ class ChatTeamTaskTest {
     @Test
     @DisplayName("업무진행도 DTO에 채팅 출처가 실린다")
     void workTaskViewCarriesSource() throws Exception {
-        ChatMessageDTO sent = send("김사무", "@요양팀 목욕 확인");
+        ChatMessageDTO sent = sendTask("김사무", "@요양팀 목욕 확인");
         WorkTask work = onlyWorkTask();
         var view = new com.silverithm.vehicleplacementsystem.dto.WorkTaskDto.View(work.getId(), work.getContent(),
                 work.getImportance(), work.getProgress(), null, List.of(), null, null, null, null, true, true,

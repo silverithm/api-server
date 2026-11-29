@@ -430,6 +430,12 @@ public class ChatController {
         }
     }
 
+    /** 업무로 만들기 — 보낸 사람·관리자가 이미 보낸 글을 업무로 올린다. 바뀐 글을 돌려준다 */
+    @PostMapping("/messages/{messageId}/task")
+    public ResponseEntity<?> makeTask(@PathVariable Long messageId) {
+        return changeTask(messageId, "make", null);
+    }
+
     /** 내가 할게요 */
     @PostMapping("/messages/{messageId}/task/take")
     public ResponseEntity<?> takeTask(@PathVariable Long messageId) {

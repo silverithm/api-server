@@ -56,4 +56,7 @@ public class ChatMessageCreateRequest {
     private String batchId;
     private Integer batchSize;
     private Integer batchIndex;
+
+    /** 팀을 불렀을 때 업무로도 올릴지. 없거나 false면 그냥 호출(알림)이다 — 구버전 앱은 보내지 않는다 */
+    private Boolean asTask;
 }

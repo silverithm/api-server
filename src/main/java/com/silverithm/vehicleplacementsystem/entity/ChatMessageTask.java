@@ -15,7 +15,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * 팀을 부른 채팅 글에 붙는 업무. 글 하나에 하나. 상태는 OPEN → ASSIGNED → DONE,
+ * 채팅 글에 붙는 업무(보낸 사람이 골라 올린 것). 글 하나에 하나. 팀은 없을 수도 있다. 상태는 OPEN → ASSIGNED → DONE,
  * 되돌리면 담당자가 있으면 ASSIGNED, 없으면 OPEN. 업무가 아니면(OPEN에서만) DISMISSED.
  */
 @Entity
@@ -111,6 +111,19 @@ public class ChatMessageTask {
     public void dismiss() {
         this.status = DISMISSED;
         this.workTaskId = null;
+    }
+
+    /** '업무 아님'으로 뺀 글을 다시 업무로 — 담당자·완료 기록을 비우고 OPEN으로 */
+    public void revive(List<String> teams) {
+        this.teams = String.join(",", teams);
+        this.status = OPEN;
+        this.assigneeId = null;
+        this.assigneeName = null;
+        this.assignedByName = null;
+        this.assignedAt = null;
+        this.completedById = null;
+        this.completedByName = null;
+        this.completedAt = null;
     }
 
     /** 업무진행도에서 담당자가 바뀐 것을 따라간다 — 끝난 업무는 상태를 건드리지 않는다 */
