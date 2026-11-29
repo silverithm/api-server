@@ -59,6 +59,7 @@ public class AttendanceQrService {
     private final CompanyRepository companyRepository;
     private final VacationRequestRepository vacationRequestRepository;
     private final WorkTaskAccess access;
+    private final TeamDirectory teamDirectory;
     private Clock clock = Clock.system(SEOUL);
 
     public AttendanceQrService(AttendanceSiteRepository siteRepository,
@@ -67,7 +68,8 @@ public class AttendanceQrService {
                                MemberRepository memberRepository,
                                CompanyRepository companyRepository,
                                VacationRequestRepository vacationRequestRepository,
-                               WorkTaskAccess access) {
+                               WorkTaskAccess access,
+                               TeamDirectory teamDirectory) {
         this.siteRepository = siteRepository;
         this.scanLogRepository = scanLogRepository;
         this.attendanceRepository = attendanceRepository;
@@ -75,6 +77,7 @@ public class AttendanceQrService {
         this.companyRepository = companyRepository;
         this.vacationRequestRepository = vacationRequestRepository;
         this.access = access;
+        this.teamDirectory = teamDirectory;
     }
 
     /** 테스트에서 시각을 고정한다 */
@@ -271,6 +274,8 @@ public class AttendanceQrService {
         List<VacationRequest> vacations = vacationRequestRepository.findByCompanyAndDate(company, date).stream()
                 .filter(v -> v.getStatus() == VacationRequest.VacationStatus.APPROVED).toList();
 
+        Map<Long, List<String>> teamsOf = teamDirectory.teamsByMemberId(company.getId(),
+                members.stream().map(Member::getId).toList());
         List<DailyRow> rows = new ArrayList<>();
         int in = 0, out = 0, notYet = 0, vac = 0;
         for (Member m : members) {
@@ -281,7 +286,8 @@ public class AttendanceQrService {
             if (a != null && a.getCheckOutTime() != null) out++;
             if (vacation != null) vac++;
             if (!hasIn && vacation == null) notYet++;
-            rows.add(new DailyRow(m.getId(), m.getName(), MemberTeams.positionName(m), MemberTeams.teamOf(m),
+            rows.add(new DailyRow(m.getId(), m.getName(), MemberTeams.positionName(m),
+                    joinTeams(teamsOf.get(m.getId())), teamsOf.getOrDefault(m.getId(), List.of()),
                     a == null ? null : hhmm(a.getCheckInTime()), a == null ? null : a.getCheckInMethod(),
                     a == null ? null : a.getCheckInDistanceM(),
                     a == null ? null : hhmm(a.getCheckOutTime()), a == null ? null : a.getCheckOutMethod(),
@@ -369,6 +375,11 @@ public class AttendanceQrService {
     }
 
     // ───────────── 도우미 ─────────────
+
+    /** 여러 팀이면 "요양팀·지원팀", 팀이 없으면 null */
+    static String joinTeams(List<String> names) {
+        return names == null || names.isEmpty() ? null : String.join("·", names);
+    }
 
     private WorkTaskAccess.Caller requireAdmin() {
         WorkTaskAccess.Caller caller = access.requireCaller();

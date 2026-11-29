@@ -5,8 +5,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 직원이 어느 팀인가 — members.department가 있으면 그것, 없으면 직책 이름으로 정한다.
- * 숲속은 department가 전부 비어 있어 직책 기준이 결정한다. 어디에도 안 맞으면 팀 없음(null).
+ * 기본 팀을 처음 채울 때(지연 시드)만 쓰는 규칙 — members.department가 있으면 그것, 없으면 직책 이름.
+ * 어디에도 안 맞으면 팀 없음(null). 시드 뒤의 팀은 {@link TeamDirectory}가 company_team에서 읽는다.
  */
 public final class MemberTeams {
 
@@ -27,10 +27,6 @@ public final class MemberTeams {
             return member.getPosition().trim();
         }
         return member.getPositionEntity() != null ? member.getPositionEntity().getName() : null;
-    }
-
-    public static String teamOf(Member member) {
-        return resolve(member.getDepartment(), positionName(member));
     }
 
     public static String resolve(String department, String position) {

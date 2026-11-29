@@ -37,7 +37,8 @@ public final class AttendanceQrDto {
     public record Counts(int total, int checkedIn, int checkedOut, int notYet, int onVacation) {
     }
 
-    public record DailyRow(Long memberId, String name, String position, String team, String checkInTime,
+    public record DailyRow(Long memberId, String name, String position, String team, List<String> teams,
+                           String checkInTime,
                            String checkInMethod, Integer checkInDistanceM, String checkOutTime,
                            String checkOutMethod, Integer checkOutDistanceM, String vacation, String note) {
     }

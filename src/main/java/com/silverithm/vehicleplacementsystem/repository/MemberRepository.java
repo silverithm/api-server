@@ -32,6 +32,8 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
 
     List<Member> findByCompanyAndStatus(Company company, Member.MemberStatus status);
 
+    List<Member> findByCompanyIdAndStatus(Long companyId, Member.MemberStatus status);
+
     List<Member> findByCompanyAndRoleAndStatus(Company company, Member.Role role, Member.MemberStatus status);
 
 

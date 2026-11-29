@@ -29,13 +29,16 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import com.silverithm.vehicleplacementsystem.entity.CompanyTeam;
+import com.silverithm.vehicleplacementsystem.entity.CompanyTeamMember;
+import com.silverithm.vehicleplacementsystem.entity.CompanyTeamSeed;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 @DataJpaTest
 @Import({QuerydslConfiguration.class, BillingKeyEncryptionConfig.class, PiiEncryptionConfig.class,
-        EncryptedPiiConverter.class})
+        EncryptedPiiConverter.class, TeamDirectory.class})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.ANY)
 @TestPropertySource(properties = {
         "spring.profiles.active=test",
@@ -65,6 +68,10 @@ class AttendanceQrServiceTest {
     @Autowired CompanyRepository companyRepository;
     @Autowired VacationRequestRepository vacationRequestRepository;
     @Autowired EntityManager em;
+    @Autowired TeamDirectory teamDirectory;
+    @Autowired CompanyTeamRepository teamRepository;
+    @Autowired CompanyTeamMemberRepository teamMemberRepository;
+    @Autowired CompanyTeamSeedRepository teamSeedRepository;
 
     WorkTaskAccess access = mock(WorkTaskAccess.class);
     AttendanceQrService service;
@@ -81,7 +88,7 @@ class AttendanceQrServiceTest {
         kim = member("김요양", "요양보호사", company);
         member("이간호", "간호사", company);
         service = new AttendanceQrService(siteRepository, scanLogRepository, attendanceRepository, memberRepository,
-                companyRepository, vacationRequestRepository, access);
+                companyRepository, vacationRequestRepository, access, teamDirectory);
         at(NINE);
         asMember(kim);
         token = service.siteOf(company).getQrToken(); // 기관 좌표로 장소가 만들어진다
@@ -268,6 +275,12 @@ class AttendanceQrServiceTest {
                 .status(VacationRequest.VacationStatus.APPROVED).role("CAREGIVER").company(company).build();
         vacationRequestRepository.save(v);
         asAdmin(company);
+        // 팀은 기관이 만든 것을 따른다 — 김요양은 두 팀, 이간호는 팀 없음 (이 테스트는 트랜잭션 안이라 시드 대신 직접 만든다)
+        teamSeedRepository.save(new CompanyTeamSeed(company.getId()));
+        CompanyTeam care = teamRepository.save(new CompanyTeam(company.getId(), "요양팀", 0));
+        CompanyTeam support = teamRepository.save(new CompanyTeam(company.getId(), "지원팀", 1));
+        teamMemberRepository.save(new CompanyTeamMember(care.getId(), kim.getId()));
+        teamMemberRepository.save(new CompanyTeamMember(support.getId(), kim.getId()));
 
         Daily d = service.daily("2026-11-30");
         assertThat(d.counts().total()).isEqualTo(2);
@@ -275,7 +288,11 @@ class AttendanceQrServiceTest {
         assertThat(d.counts().onVacation()).isEqualTo(1);
         assertThat(d.counts().notYet()).isZero();
         DailyRow kimRow = d.rows().stream().filter(r -> r.name().equals("김요양")).findFirst().orElseThrow();
-        assertThat(kimRow.team()).isEqualTo("요양팀");
+        assertThat(kimRow.team()).isEqualTo("요양팀·지원팀");
+        assertThat(kimRow.teams()).containsExactly("요양팀", "지원팀");
+        DailyRow leeRow = d.rows().stream().filter(r -> r.name().equals("이간호")).findFirst().orElseThrow();
+        assertThat(leeRow.team()).isNull(); // 직책이 간호사여도 기관이 팀에 넣지 않았으면 팀 없음
+        assertThat(leeRow.teams()).isEmpty();
         assertThat(kimRow.checkInMethod()).isEqualTo("QR");
         assertThat(d.rows().stream().filter(r -> r.name().equals("이간호")).findFirst().orElseThrow().vacation())
                 .isEqualTo("연차");
@@ -324,7 +341,7 @@ class AttendanceQrServiceTest {
         assertThat(daily.get("counts").fieldNames()).toIterable()
                 .containsExactlyInAnyOrder("total", "checkedIn", "checkedOut", "notYet", "onVacation");
         assertThat(daily.get("rows").get(0).fieldNames()).toIterable().containsExactlyInAnyOrder(
-                "memberId", "name", "position", "team", "checkInTime", "checkInMethod", "checkInDistanceM",
+                "memberId", "name", "position", "team", "teams", "checkInTime", "checkInMethod", "checkInDistanceM",
                 "checkOutTime", "checkOutMethod", "checkOutDistanceM", "vacation", "note");
         var monthly = mapper.readTree(mapper.writeValueAsString(service.monthly("2026-11")));
         assertThat(monthly.get("members").get(0).fieldNames()).toIterable()
