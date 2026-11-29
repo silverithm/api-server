@@ -7,6 +7,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import jakarta.persistence.Version;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
@@ -15,7 +16,7 @@ import lombok.NoArgsConstructor;
 
 /**
  * 팀을 부른 채팅 글에 붙는 업무. 글 하나에 하나. 상태는 OPEN → ASSIGNED → DONE,
- * 되돌리면 담당자가 있으면 ASSIGNED, 없으면 OPEN.
+ * 되돌리면 담당자가 있으면 ASSIGNED, 없으면 OPEN. 업무가 아니면(OPEN에서만) DISMISSED.
  */
 @Entity
 @Table(name = "chat_message_task",
@@ -27,10 +28,16 @@ public class ChatMessageTask {
     public static final String OPEN = "OPEN";
     public static final String ASSIGNED = "ASSIGNED";
     public static final String DONE = "DONE";
+    /** 팀을 불렀지만 업무가 아닌 글("수고 많으셨어요") — 단추가 없고, 글을 고쳐도 다시 살아나지 않는다 */
+    public static final String DISMISSED = "DISMISSED";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+
+    /** 동시에 누른 버튼을 가린다 — 늦은 쪽은 409 */
+    @Version
+    private Long version;
 
     @Column(name = "message_id", nullable = false)
     private Long messageId;
@@ -85,6 +92,46 @@ public class ChatMessageTask {
 
     public void linkWorkTask(Long workTaskId) {
         this.workTaskId = workTaskId;
+    }
+
+    public boolean isDismissed() {
+        return DISMISSED.equals(status);
+    }
+
+    public boolean isOpen() {
+        return OPEN.equals(status);
+    }
+
+    /** 글을 고쳐 부른 팀이 바뀌었을 때 */
+    public void changeTeams(List<String> teams) {
+        this.teams = String.join(",", teams);
+    }
+
+    /** 업무가 아니다 — 짝 업무는 지워지므로 연결도 끊는다 */
+    public void dismiss() {
+        this.status = DISMISSED;
+        this.workTaskId = null;
+    }
+
+    /** 업무진행도에서 담당자가 바뀐 것을 따라간다 — 끝난 업무는 상태를 건드리지 않는다 */
+    public void syncAssignee(String id, String name, String byName, LocalDateTime now) {
+        this.assigneeId = id;
+        this.assigneeName = name;
+        this.assignedByName = byName;
+        this.assignedAt = now;
+        if (!isDone() && !isDismissed()) {
+            this.status = ASSIGNED;
+        }
+    }
+
+    public void clearAssignee() {
+        this.assigneeId = null;
+        this.assigneeName = null;
+        this.assignedByName = null;
+        this.assignedAt = null;
+        if (ASSIGNED.equals(status)) {
+            this.status = OPEN;
+        }
     }
 
     public boolean isDone() {

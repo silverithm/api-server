@@ -61,7 +61,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @DataJpaTest
 @Import({QuerydslConfiguration.class, BillingKeyEncryptionConfig.class, PiiEncryptionConfig.class,
-        EncryptedPiiConverter.class, ChatMessageWriter.class, ChatTaskService.class, WorkTaskPeople.class,
+        EncryptedPiiConverter.class, ChatMessageWriter.class, ChatTaskService.class, WorkTaskPeople.class, TeamDirectory.class, WorkTaskService.class,
         ChatTeamTaskTest.Cfg.class})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.ANY)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -84,6 +84,11 @@ class ChatTeamTaskTest {
     @TestConfiguration
     static class Cfg {
         @Bean
+        Relay relay() {
+            return new Relay();
+        }
+
+        @Bean
         ChatNotificationExecutor chatNotificationExecutor() {
             return new ChatNotificationExecutor() {
                 @Override
@@ -94,6 +99,21 @@ class ChatTeamTaskTest {
         }
     }
 
+    /** 업무진행도 → 채팅 변경 이벤트를 커밋 뒤에 직접 조립한 ChatService로 넘긴다(실서비스에서는 ChatService가 직접 듣는다) */
+    static class Relay {
+        static volatile ChatService target;
+
+        @org.springframework.transaction.event.TransactionalEventListener(
+                phase = org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT)
+        public void on(ChatTaskChangedEvent event) {
+            if (target != null) {
+                target.onChatTaskChanged(event);
+            }
+        }
+    }
+
+    @MockBean WorkTaskAccess workAccess;
+    @MockBean WorkTaskNotifier workNotifier;
     @MockBean NotificationService notificationService;
     @MockBean ResourceScopeGuard resourceScopeGuard;
 
@@ -103,6 +123,9 @@ class ChatTeamTaskTest {
     @Autowired ChatMessageReadRepository chatMessageReadRepository;
     @Autowired ChatMessageReactionRepository chatMessageReactionRepository;
     @Autowired ChatMessageTaskRepository taskRepository;
+    @Autowired CompanyTeamRepository teamRepository;
+    @Autowired CompanyTeamMemberRepository teamMemberRepository;
+    @Autowired CompanyTeamSeedRepository teamSeedRepository;
     @Autowired WorkTaskRepository workTaskRepository;
     @Autowired CompanyRepository companyRepository;
     @Autowired MemberRepository memberRepository;
@@ -110,6 +133,7 @@ class ChatTeamTaskTest {
     @Autowired ElderRepository elderRepository;
     @Autowired ChatMessageWriter writer;
     @Autowired ChatTaskService taskService;
+    @Autowired TeamDirectory teamDirectory;
     @Autowired PlatformTransactionManager txManager;
 
     SimpMessagingTemplate messagingTemplate;
@@ -129,9 +153,13 @@ class ChatTeamTaskTest {
                 new ChatReadRecorder(chatMessageReadRepository, txManager),
                 writer, ChatTestSupport.metrics());
         ReflectionTestUtils.setField(chatService, "chatTaskService", taskService);
+        Relay.target = chatService;
 
         new TransactionTemplate(txManager).executeWithoutResult(s -> {
             chatMessageReadRepository.deleteAll();
+            teamMemberRepository.deleteAll();
+            teamRepository.deleteAll();
+            teamSeedRepository.deleteAll();
             taskRepository.deleteAll();
             workTaskRepository.deleteAll();
             chatMessageRepository.deleteAll();
@@ -351,16 +379,16 @@ class ChatTeamTaskTest {
         assertThat(push.getRelatedEntityType()).isEqualTo("chatRoom");
         assertThat(push.getMessage()).contains("목욕 확인");
 
-        // 다시 전달하면 담당자가 바뀐다(업무진행도도 한 명만 남는다)
-        chatService.changeTask(sent.getId(), "assign", id.get("박요양"), id.get("정조리"));
+        // 다시 전달하면 담당자가 바뀐다(업무진행도도 한 명만 남는다) — 맡은 업무는 담당자(최팀장)가 넘긴다
+        chatService.changeTask(sent.getId(), "assign", id.get("최팀장"), id.get("정조리"));
         assertThat(onlyWorkTask().getAssignees()).extracting("personId").containsExactly(id.get("정조리"));
 
         // 방에 없는 사람에게는 전달할 수 없다
-        assertThatThrownBy(() -> chatService.changeTask(sent.getId(), "assign", id.get("박요양"), id.get("이간호")))
+        assertThatThrownBy(() -> chatService.changeTask(sent.getId(), "assign", id.get("정조리"), id.get("이간호")))
                 .isInstanceOf(CustomException.class);
         // 나에게 전달하면 알림은 없다
         org.mockito.Mockito.clearInvocations(notificationService);
-        chatService.changeTask(sent.getId(), "assign", id.get("박요양"), id.get("박요양"));
+        chatService.changeTask(sent.getId(), "assign", id.get("정조리"), id.get("정조리"));
         assertThat(pushes()).isEmpty();
     }
 
@@ -394,19 +422,24 @@ class ChatTeamTaskTest {
         assertThat(back.getProgress()).isZero();
         assertThat(back.getCompletedAt()).isNull();
 
-        // 보낸 사람이 직접 끝내면 알림이 없다
+        // 보낸 사람이 직접 끝내면 본인에게는 알림이 없고, 담당자에게만 간다
         org.mockito.Mockito.clearInvocations(notificationService);
         chatService.changeTask(sent.getId(), "complete", id.get("김사무"), null);
-        assertThat(pushes()).isEmpty();
+        assertThat(pushes()).hasSize(1);
+        assertThat(pushTo("박요양").getTitle()).isEqualTo("김사무 — 업무를 완료했어요");
+        assertThat(pushTo("김사무")).isNull();
     }
 
     @Test
-    @DisplayName("담당자 없이 끝냈다 되돌리면 OPEN")
-    void reopenWithoutAssigneeIsOpen() {
+    @DisplayName("아무도 안 맡은 업무를 팀원이 끝내면 그 사람이 담당자도 된다 — 되돌리면 ASSIGNED")
+    void completerBecomesAssignee() {
         ChatMessageDTO sent = send("김사무", "@요양팀 목욕 확인");
-        chatService.changeTask(sent.getId(), "complete", id.get("최팀장"), null);
+        ChatMessageDTO done = chatService.changeTask(sent.getId(), "complete", id.get("최팀장"), null);
+        assertThat(done.getTask().assigneeId()).isEqualTo(id.get("최팀장"));
+        assertThat(done.getTask().completedById()).isEqualTo(id.get("최팀장"));
+        assertThat(onlyWorkTask().getAssignees()).extracting("personId").containsExactly(id.get("최팀장"));
         assertThat(chatService.changeTask(sent.getId(), "reopen", id.get("최팀장"), null).getTask().status())
-                .isEqualTo("OPEN");
+                .isEqualTo("ASSIGNED");
     }
 
     @Test
@@ -474,6 +507,598 @@ class ChatTeamTaskTest {
         assertThat(workTaskRepository.count()).isEqualTo(1);
     }
 
+
+    // ═════════════ 허점 고치기 (B1~B6) ═════════════
+
+    private String statusOf(Long messageId) {
+        return taskRepository.findByMessageId(messageId).orElseThrow().getStatus();
+    }
+
+    private ChatMessageDTO task(String content) {
+        return send("김사무", content);
+    }
+
+    private void joinAdmin() {
+        new TransactionTemplate(txManager).executeWithoutResult(st -> {
+            Company company = companyRepository.findById(companyId).orElseThrow();
+            Member m = Member.builder().name("원장").username("원장").password("pw").email("won@t.test")
+                    .role(Member.Role.ADMIN).status(Member.MemberStatus.ACTIVE).company(company).build();
+            ReflectionTestUtils.setField(m, "createdAt", LocalDateTime.now());
+            m = memberRepository.save(m);
+            id.put("원장", String.valueOf(m.getId()));
+            chatParticipantRepository.save(ChatParticipant.builder()
+                    .chatRoom(chatRoomRepository.findById(roomId).orElseThrow()).userId(String.valueOf(m.getId()))
+                    .memberId(m.getId()).userName("원장").isActive(true).build());
+        });
+    }
+
+    private void call(Long messageId, String action, String caller, String target) {
+        chatService.changeTask(messageId, action, id.get(caller), target == null ? null : id.get(target));
+    }
+
+    private void assertDenied(int status, String message, Runnable call) {
+        assertThatThrownBy(call::run).isInstanceOfSatisfying(CustomException.class, e -> {
+            assertThat(e.getHttpStatus().value()).isEqualTo(status);
+            assertThat(e.getMessage()).contains(message);
+        });
+    }
+
+    @Test
+    @DisplayName("B1 권한표 — 내가 할게요·OPEN 전달은 방 누구나, 맡은 업무 전달·완료는 담당자·요청한 사람·관리자")
+    void permissionTakeAssignComplete() {
+        joinAdmin();
+        // take: 팀원이 아니어도 방 사람이면 누구나
+        ChatMessageDTO a = task("@요양팀 a");
+        call(a.getId(), "take", "정조리", null);
+        assertThat(taskRepository.findByMessageId(a.getId()).orElseThrow().getAssigneeId()).isEqualTo(id.get("정조리"));
+        assertDenied(409, "정조리님이 이미 맡았어요", () -> call(a.getId(), "take", "박요양", null));
+
+        // 맡은 업무의 전달: 남은 403, 담당자·요청한 사람·관리자 OK
+        String deny = "담당자·요청한 사람·관리자만 전달할 수 있어요";
+        assertDenied(403, deny, () -> call(a.getId(), "assign", "박요양", "최팀장"));
+        call(a.getId(), "assign", "정조리", "박요양");   // 담당자
+        call(a.getId(), "assign", "김사무", "최팀장");   // 요청한 사람
+        call(a.getId(), "assign", "원장", "정조리");     // 관리자
+        assertThat(taskRepository.findByMessageId(a.getId()).orElseThrow().getAssigneeId()).isEqualTo(id.get("정조리"));
+
+        // 아직 아무도 안 맡았으면 전달은 누구나
+        ChatMessageDTO open = task("@요양팀 open");
+        call(open.getId(), "assign", "정조리", "최팀장");
+
+        // 맡은 업무의 완료
+        String denyDone = "담당자·요청한 사람·관리자만 완료할 수 있어요";
+        assertDenied(403, denyDone, () -> call(a.getId(), "complete", "박요양", null)); // 팀원이어도 맡은 업무는 안 된다
+        call(a.getId(), "complete", "정조리", null);
+        ChatMessageDTO b = task("@요양팀 b");
+        call(b.getId(), "take", "정조리", null);
+        call(b.getId(), "complete", "김사무", null);
+        ChatMessageDTO c = task("@요양팀 c");
+        call(c.getId(), "take", "정조리", null);
+        call(c.getId(), "complete", "원장", null);
+        assertThat(taskRepository.findByMessageId(c.getId()).orElseThrow().getCompletedById()).isEqualTo(id.get("원장"));
+
+        // 아무도 안 맡은 업무의 완료: 요청한 사람·관리자·팀원 OK, 그 밖은 403
+        ChatMessageDTO d = task("@요양팀 d");
+        assertDenied(403, denyDone, () -> call(d.getId(), "complete", "정조리", null));
+        assertThat(statusOf(d.getId())).isEqualTo("OPEN");
+        call(d.getId(), "complete", "박요양", null); // 팀원 — 끝낸 사람이 담당자
+        ChatMessageTask doneByTeam = taskRepository.findByMessageId(d.getId()).orElseThrow();
+        assertThat(doneByTeam.getAssigneeId()).isEqualTo(id.get("박요양"));
+        assertThat(doneByTeam.getStatus()).isEqualTo("DONE");
+        ChatMessageDTO e1 = task("@요양팀 e1");
+        call(e1.getId(), "complete", "김사무", null); // 요청한 사람
+        ChatMessageDTO e2 = task("@요양팀 e2");
+        call(e2.getId(), "complete", "원장", null);   // 관리자
+        assertThat(statusOf(e2.getId())).isEqualTo("DONE");
+    }
+
+    @Test
+    @DisplayName("B1 권한표 — 완료 되돌리기는 끝낸 사람·담당자·요청한 사람·관리자, 업무 아님은 요청한 사람·관리자")
+    void permissionReopenAndDismiss() {
+        joinAdmin();
+        String denyReopen = "완료한 사람·담당자·요청한 사람·관리자만 되돌릴 수 있어요";
+        for (String who : new String[]{"김사무", "원장", "최팀장"}) {
+            ChatMessageDTO m = task("@요양팀 reopen-" + who);
+            call(m.getId(), "take", "박요양", null);   // 담당자 박요양
+            call(m.getId(), "assign", "박요양", "최팀장");
+            call(m.getId(), "complete", "최팀장", null);  // 끝낸 사람 최팀장(담당자도)
+            assertDenied(403, denyReopen, () -> call(m.getId(), "reopen", "정조리", null));
+            assertDenied(403, denyReopen, () -> call(m.getId(), "reopen", "박요양", null)); // 넘겨 준 옛 담당자는 이제 남
+            call(m.getId(), "reopen", who, null); // 요청한 사람·관리자·끝낸 사람(=지금 담당자)
+            assertThat(statusOf(m.getId())).isEqualTo("ASSIGNED");
+        }
+        // 끝낸 사람 ≠ 담당자인 경우: 요청한 사람이 대신 끝냈다면 그 사람도, 담당자도 되돌릴 수 있다
+        ChatMessageDTO m = task("@요양팀 reopen-completer");
+        call(m.getId(), "take", "박요양", null);
+        call(m.getId(), "complete", "원장", null);
+        call(m.getId(), "reopen", "원장", null);
+        call(m.getId(), "complete", "원장", null);
+        call(m.getId(), "reopen", "박요양", null); // 담당자
+        assertThat(statusOf(m.getId())).isEqualTo("ASSIGNED");
+
+        // 업무 아님: 요청한 사람·관리자만
+        String denyDismiss = "요청한 사람·관리자만 업무에서 뺄 수 있어요";
+        ChatMessageDTO d1 = task("@요양팀 수고 많으셨어요");
+        assertDenied(403, denyDismiss, () -> call(d1.getId(), "dismiss", "박요양", null)); // 팀원이어도 안 된다
+        assertDenied(403, denyDismiss, () -> call(d1.getId(), "dismiss", "정조리", null));
+        call(d1.getId(), "dismiss", "김사무", null);
+        ChatMessageDTO d2 = task("@요양팀 수고 2");
+        call(d2.getId(), "dismiss", "원장", null);
+        assertThat(statusOf(d2.getId())).isEqualTo("DISMISSED");
+        // 누가 맡았거나 끝난 업무는 뺄 수 없다
+        ChatMessageDTO d3 = task("@요양팀 맡은 것");
+        call(d3.getId(), "take", "박요양", null);
+        assertDenied(409, "누가 맡은 업무는 뺄 수 없어요", () -> call(d3.getId(), "dismiss", "김사무", null));
+        call(d3.getId(), "complete", "박요양", null);
+        assertDenied(409, "누가 맡은 업무는 뺄 수 없어요", () -> call(d3.getId(), "dismiss", "김사무", null));
+        // 되돌리기는 끝난 업무에서만 — 안 끝났으면 그대로(권한 없는 사람이 눌러도 아무 일 없다)
+        ChatMessageDTO d4 = task("@요양팀 아직");
+        call(d4.getId(), "reopen", "정조리", null);
+        assertThat(statusOf(d4.getId())).isEqualTo("OPEN");
+    }
+
+    @Test
+    @DisplayName("업무 아님 — DISMISSED, 짝 업무는 지워지고 글은 남고, TASK_UPDATED가 나가고, 더는 맡기·전달·완료가 안 된다. 되풀이해도 그대로")
+    void dismiss() {
+        ChatMessageDTO sent = task("@요양팀 오늘 수고 많으셨어요");
+        assertThat(workTaskRepository.count()).isEqualTo(1);
+        org.mockito.Mockito.clearInvocations(messagingTemplate);
+
+        ChatMessageDTO dto = chatService.changeTask(sent.getId(), "dismiss", id.get("김사무"), null);
+        assertThat(dto.getTask().status()).isEqualTo("DISMISSED");
+        assertThat(workTaskRepository.count()).isZero();
+        ChatMessageTask row = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+        assertThat(row.getWorkTaskId()).isNull();
+        assertThat(chatMessageRepository.findById(sent.getId()).orElseThrow().getIsDeleted()).isFalse();
+
+        ChatWebSocketMessage ws = lastTaskUpdated();
+        assertThat(ws.getMessage().getId()).isEqualTo(sent.getId());
+        assertThat(ws.getMessage().getTask().status()).isEqualTo("DISMISSED");
+
+        for (String action : new String[]{"take", "complete"}) {
+            assertDenied(409, "업무에서 뺀 글이에요", () -> call(sent.getId(), action, "박요양", null));
+        }
+        assertDenied(409, "업무에서 뺀 글이에요", () -> call(sent.getId(), "assign", "박요양", "최팀장"));
+        // 한 번 더 눌러도 그대로(조용히)
+        assertThat(chatService.changeTask(sent.getId(), "dismiss", id.get("김사무"), null).getTask().status())
+                .isEqualTo("DISMISSED");
+        // 글 목록에서도 DISMISSED로 실린다(클라이언트가 단추를 그리지 않는다)
+        assertThat(chatService.getMessages(roomId, 0, 20, id.get("김사무")).get(0).getTask().status())
+                .isEqualTo("DISMISSED");
+    }
+
+    private ChatWebSocketMessage lastTaskUpdated() {
+        ArgumentCaptor<Object> payload = ArgumentCaptor.forClass(Object.class);
+        verify(messagingTemplate, atLeastOnce()).convertAndSend(eq("/topic/chat/" + roomId), payload.capture());
+        ChatWebSocketMessage last = null;
+        for (Object o : payload.getAllValues()) {
+            if (o instanceof ChatWebSocketMessage w && "TASK_UPDATED".equals(w.getType())) {
+                last = w;
+            }
+        }
+        assertThat(last).as("TASK_UPDATED가 방송됨").isNotNull();
+        return last;
+    }
+
+    @Test
+    @DisplayName("B2 동시에 누르면 늦은 쪽이 409 — '방금 다른 사람이 먼저 바꿨어요', 그리고 버전이 오른다")
+    void optimisticLock() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        Long before = taskRepository.findByMessageId(sent.getId()).orElseThrow().getVersion();
+
+        assertThatThrownBy(() -> new TransactionTemplate(txManager).execute(st -> {
+            // 이 트랜잭션이 옛 버전의 업무를 읽어 둔 사이에
+            taskRepository.findByMessageId(sent.getId()).orElseThrow();
+            TransactionTemplate other = new TransactionTemplate(txManager);
+            other.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            other.executeWithoutResult(st2 -> {
+                ChatMessageTask t = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+                t.assignTo(id.get("최팀장"), "최팀장", "최팀장", LocalDateTime.now());
+                taskRepository.saveAndFlush(t);
+            });
+            // 다른 사람이 먼저 맡은 줄 모르고 같은 업무를 누른다
+            chatService.changeTask(sent.getId(), "take", id.get("박요양"), null);
+            return null;
+        })).isInstanceOfSatisfying(CustomException.class, e -> {
+            assertThat(e.getHttpStatus().value()).isEqualTo(409);
+            assertThat(e.getMessage()).isEqualTo("방금 다른 사람이 먼저 바꿨어요. 다시 확인해 주세요");
+        });
+
+        ChatMessageTask after = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+        assertThat(after.getVersion()).isGreaterThan(before);
+        assertThat(after.getAssigneeId()).isEqualTo(id.get("최팀장")); // 먼저 누른 쪽이 이겼다
+    }
+
+    // ───────────── B3 글을 고쳤을 때 ─────────────
+
+    private void edit(ChatMessageDTO sent, String sender, String content) {
+        // 실서비스에서는 ChatService.editMessage가 @Transactional이다 — 직접 조립한 객체라 트랜잭션을 씌운다
+        new TransactionTemplate(txManager).executeWithoutResult(
+                st -> chatService.editMessage(roomId, sent.getId(), content, id.get(sender)));
+    }
+
+    @Test
+    @DisplayName("B3 업무가 없던 글을 고쳐 방에 있는 팀을 부르면 업무가 생기고 그 팀원에게만 알린다(보낸 사람 제외)")
+    void editCreatesTask() {
+        ChatMessageDTO sent = send("김사무", "그냥 인사");
+        assertThat(taskRepository.count()).isZero();
+        org.mockito.Mockito.clearInvocations(notificationService, messagingTemplate);
+
+        edit(sent, "김사무", "@요양팀 목욕 확인 부탁해요");
+
+        ChatMessageTask task = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+        assertThat(task.teamList()).containsExactly("요양팀");
+        assertThat(task.getStatus()).isEqualTo("OPEN");
+        assertThat(onlyWorkTask().getContent()).isEqualTo("[요양팀] @요양팀 목욕 확인 부탁해요");
+        assertThat(pushes()).extracting(FCMNotificationRequestDTO::getRecipientUserId)
+                .containsExactlyInAnyOrder(id.get("박요양"), id.get("최팀장"));
+        // 글 알림과 같은 제목 — 보낸 사람은 직책과 함께
+        assertThat(pushTo("박요양").getTitle()).isEqualTo("김사무(사무원) — 요양팀을 호출했어요");
+        assertThat(pushTo("박요양").getType()).isEqualTo("CHAT");
+        assertThat(pushTo("김사무")).isNull();
+        // 수정 방송의 글에 task가 실려 있다
+        ArgumentCaptor<Object> payload = ArgumentCaptor.forClass(Object.class);
+        verify(messagingTemplate, atLeastOnce()).convertAndSend(eq("/topic/chat/" + roomId), payload.capture());
+        ChatWebSocketMessage editEvent = payload.getAllValues().stream().map(o -> (ChatWebSocketMessage) o)
+                .filter(w -> "EDIT".equals(w.getType())).findFirst().orElseThrow();
+        assertThat(editEvent.getMessage().getTask().teams()).containsExactly("요양팀");
+
+        // 방에 없는 팀(간호팀)을 불러도 업무는 생기지 않는다
+        ChatMessageDTO other = send("김사무", "인사 2");
+        edit(other, "김사무", "@간호팀 약 확인");
+        assertThat(taskRepository.findByMessageId(other.getId())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("B3 OPEN 업무는 고친 글에 맞춰 팀과 짝 업무 내용이 바뀌고, 팀이 없어지면 업무와 짝 업무가 지워진다")
+    void editOpenTask() {
+        ChatMessageDTO sent = task("@요양팀 첫 글");
+        edit(sent, "김사무", "@사무팀 서류 정리");
+        ChatMessageTask task = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+        assertThat(task.teamList()).containsExactly("사무팀");
+        assertThat(onlyWorkTask().getContent()).isEqualTo("[사무팀] @사무팀 서류 정리");
+
+        edit(sent, "김사무", "@요양팀 @사무팀 " + "가".repeat(300));
+        assertThat(taskRepository.findByMessageId(sent.getId()).orElseThrow().teamList())
+                .containsExactly("요양팀", "사무팀");
+        assertThat(onlyWorkTask().getContent()).hasSize("[요양팀·사무팀] ".length() + 200);
+
+        edit(sent, "김사무", "생각해 보니 그냥 인사");
+        assertThat(taskRepository.findByMessageId(sent.getId())).isEmpty();
+        assertThat(workTaskRepository.count()).isZero();
+    }
+
+    @Test
+    @DisplayName("B3 ASSIGNED·DONE 업무는 짝 업무 내용만 따라가고 팀·상태는 그대로 — 팀 멘션을 지워도 업무는 안 사라진다")
+    void editAssignedAndDone() {
+        ChatMessageDTO sent = task("@요양팀 첫 글");
+        call(sent.getId(), "take", "박요양", null);
+        edit(sent, "김사무", "@요양팀 고친 글");
+        assertThat(statusOf(sent.getId())).isEqualTo("ASSIGNED");
+        assertThat(onlyWorkTask().getContent()).isEqualTo("[요양팀] @요양팀 고친 글");
+
+        edit(sent, "김사무", "팀 멘션을 지운 글");
+        assertThat(taskRepository.findByMessageId(sent.getId()).orElseThrow().teamList()).containsExactly("요양팀");
+        assertThat(statusOf(sent.getId())).isEqualTo("ASSIGNED");
+        assertThat(onlyWorkTask().getContent()).isEqualTo("[요양팀] 팀 멘션을 지운 글");
+
+        call(sent.getId(), "complete", "박요양", null);
+        edit(sent, "김사무", "@사무팀 끝난 뒤에 고침");
+        assertThat(statusOf(sent.getId())).isEqualTo("DONE");
+        assertThat(taskRepository.findByMessageId(sent.getId()).orElseThrow().teamList()).containsExactly("요양팀");
+        assertThat(onlyWorkTask().getContent()).isEqualTo("[요양팀] @사무팀 끝난 뒤에 고침");
+        assertThat(onlyWorkTask().getProgress()).isEqualTo(100);
+    }
+
+    @Test
+    @DisplayName("B3 업무 아님으로 뺀 글은 고쳐도 다시 업무가 되지 않는다")
+    void editKeepsDismissed() {
+        ChatMessageDTO sent = task("@요양팀 수고 많으셨어요");
+        call(sent.getId(), "dismiss", "김사무", null);
+        org.mockito.Mockito.clearInvocations(notificationService);
+
+        edit(sent, "김사무", "@요양팀 목욕 확인 부탁해요");
+        assertThat(statusOf(sent.getId())).isEqualTo("DISMISSED");
+        assertThat(workTaskRepository.count()).isZero();
+        assertThat(pushes()).isEmpty();
+    }
+
+    // ───────────── B4 업무진행도 ↔ 채팅 ─────────────
+
+    private void asWorkCaller(String name, boolean admin) {
+        org.mockito.Mockito.when(workAccess.requireCaller()).thenReturn(new WorkTaskAccess.Caller(
+                id.get(name), name, companyRepository.findById(companyId).orElseThrow(), admin));
+    }
+
+    @Autowired WorkTaskService workTaskService;
+
+    private com.silverithm.vehicleplacementsystem.dto.WorkTaskDto.Input input(Integer progress, String... assignees) {
+        return new com.silverithm.vehicleplacementsystem.dto.WorkTaskDto.Input("[요양팀] 목욕", "NORMAL", progress, null,
+                List.of(assignees));
+    }
+
+    @Test
+    @DisplayName("B4 수행도 100 → 채팅 업무 완료(부른 사람이 끝낸 사람), 100에서 내리면 되돌림, 방송까지")
+    void progressSyncsToChat() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        call(sent.getId(), "take", "박요양", null);
+        Long workId = onlyWorkTask().getId();
+        org.mockito.Mockito.clearInvocations(messagingTemplate);
+
+        asWorkCaller("최팀장", true);
+        workTaskService.updateProgress(workId, 100);
+        ChatMessageTask done = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+        assertThat(done.getStatus()).isEqualTo("DONE");
+        assertThat(done.getCompletedById()).isEqualTo(id.get("최팀장"));
+        assertThat(done.getCompletedByName()).isEqualTo("최팀장");
+        assertThat(done.getCompletedAt()).isNotNull();
+        ChatWebSocketMessage ws = lastTaskUpdated();
+        assertThat(ws.getMessage().getId()).isEqualTo(sent.getId());
+        assertThat(ws.getMessage().getTask().status()).isEqualTo("DONE");
+
+        org.mockito.Mockito.clearInvocations(messagingTemplate);
+        workTaskService.updateProgress(workId, 40);
+        ChatMessageTask back = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+        assertThat(back.getStatus()).isEqualTo("ASSIGNED"); // 담당자(박요양)가 있다
+        assertThat(back.getCompletedById()).isNull();
+        assertThat(lastTaskUpdated().getMessage().getTask().status()).isEqualTo("ASSIGNED");
+
+        // 이미 DONE인 채팅 업무에 또 100을 줘도 방송할 변화가 없다
+        workTaskService.updateProgress(workId, 100);
+        org.mockito.Mockito.clearInvocations(messagingTemplate);
+        workTaskService.updateProgress(workId, 100);
+        verify(messagingTemplate, org.mockito.Mockito.never())
+                .convertAndSend(eq("/topic/chat/" + roomId), org.mockito.ArgumentMatchers.<Object>any());
+        // 아직 안 끝난 상태에서 40→60처럼 100과 상관없는 변경은 완료·되돌리기를 일으키지 않는다
+        workTaskService.update(workId, input(60, id.get("박요양")));
+        assertThat(statusOf(sent.getId())).isEqualTo("ASSIGNED");
+    }
+
+    @Test
+    @DisplayName("B4 업무진행도에서 담당자를 바꾸면 채팅 담당자도 — 첫 담당자, 끝난 업무는 DONE 유지, 담당자가 없어지면 OPEN")
+    void assigneeSyncsToChat() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        Long workId = onlyWorkTask().getId();
+        org.mockito.Mockito.clearInvocations(messagingTemplate);
+
+        asWorkCaller("김사무", true);
+        workTaskService.update(workId, input(0, id.get("최팀장"), id.get("박요양")));
+        ChatMessageTask t = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+        assertThat(t.getStatus()).isEqualTo("ASSIGNED");
+        assertThat(t.getAssigneeId()).isEqualTo(id.get("최팀장")); // 첫 담당자
+        assertThat(t.getAssigneeName()).isEqualTo("최팀장");
+        assertThat(t.getAssignedByName()).isEqualTo("김사무");
+        assertThat(lastTaskUpdated().getMessage().getTask().assigneeId()).isEqualTo(id.get("최팀장"));
+
+        // 끝난 업무의 담당자가 바뀌어도 DONE
+        workTaskService.update(workId, input(100, id.get("정조리")));
+        ChatMessageTask done = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+        assertThat(done.getStatus()).isEqualTo("DONE");
+        assertThat(done.getAssigneeId()).isEqualTo(id.get("정조리"));
+        workTaskService.update(workId, input(100, id.get("박요양")));
+        assertThat(taskRepository.findByMessageId(sent.getId()).orElseThrow().getStatus()).isEqualTo("DONE");
+
+        // 담당자가 한 명도 없게 되면(직접 비운다) 담당자 null · 아직 안 끝났으면 OPEN
+        workTaskService.update(workId, input(30, id.get("박요양")));
+        new TransactionTemplate(txManager).executeWithoutResult(st -> {
+            WorkTask w = workTaskRepository.findById(workId).orElseThrow();
+            w.reconcileAssignees(Map.of());
+            workTaskRepository.save(w);
+            taskService.syncFromWorkTask(w, false, id.get("김사무"), "김사무");
+        });
+        ChatMessageTask cleared = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+        assertThat(cleared.getAssigneeId()).isNull();
+        assertThat(cleared.getStatus()).isEqualTo("OPEN");
+    }
+
+    @Test
+    @DisplayName("B4 업무진행도에서 짝 업무를 지우면 채팅 업무는 DISMISSED, workTaskId는 null, 방송된다")
+    void workTaskDeleteDismissesChat() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        call(sent.getId(), "take", "박요양", null);
+        Long workId = onlyWorkTask().getId();
+        org.mockito.Mockito.clearInvocations(messagingTemplate);
+
+        asWorkCaller("김사무", true);
+        workTaskService.delete(workId);
+
+        assertThat(workTaskRepository.count()).isZero();
+        ChatMessageTask t = taskRepository.findByMessageId(sent.getId()).orElseThrow();
+        assertThat(t.getStatus()).isEqualTo("DISMISSED");
+        assertThat(t.getWorkTaskId()).isNull();
+        assertThat(lastTaskUpdated().getMessage().getTask().status()).isEqualTo("DISMISSED");
+    }
+
+    @Test
+    @DisplayName("B4 채팅과 상관없는 업무진행도 업무는 채팅을 건드리지 않는다")
+    void plainWorkTaskIgnored() {
+        asWorkCaller("김사무", true);
+        var created = workTaskService.create(input(0, id.get("박요양")));
+        org.mockito.Mockito.clearInvocations(messagingTemplate);
+        workTaskService.updateProgress(created.id(), 100);
+        workTaskService.delete(created.id());
+        verify(messagingTemplate, org.mockito.Mockito.never())
+                .convertAndSend(eq("/topic/chat/" + roomId), org.mockito.ArgumentMatchers.<Object>any());
+    }
+
+    // ───────────── B5 글·방을 지워도 일한 기록은 남는다 ─────────────
+
+    private void deleteMessage(ChatMessageDTO sent) {
+        new TransactionTemplate(txManager).executeWithoutResult(
+                st -> chatService.deleteMessage(roomId, sent.getId(), id.get("김사무")));
+    }
+
+    @Test
+    @DisplayName("B5 글을 지우면 OPEN·업무 아님의 짝 업무는 지우고, 맡았거나 끝낸 업무의 짝 업무는 남기되 채팅과의 연결만 끊는다")
+    void deleteMessageKeepsAssignedAndDone() {
+        ChatMessageDTO open = task("@요양팀 open");
+        ChatMessageDTO dismissed = task("@요양팀 dismissed");
+        call(dismissed.getId(), "dismiss", "김사무", null);
+        ChatMessageDTO assigned = task("@요양팀 assigned");
+        call(assigned.getId(), "take", "박요양", null);
+        ChatMessageDTO done = task("@요양팀 done");
+        call(done.getId(), "take", "박요양", null);
+        call(done.getId(), "complete", "박요양", null);
+        assertThat(workTaskRepository.count()).isEqualTo(3); // dismissed 몫은 이미 지워졌다
+
+        deleteMessage(open);
+        assertThat(workTaskRepository.count()).isEqualTo(2);
+        deleteMessage(dismissed);
+        assertThat(workTaskRepository.count()).isEqualTo(2);
+        deleteMessage(assigned);
+        deleteMessage(done);
+
+        assertThat(taskRepository.count()).isZero();
+        List<WorkTask> kept = workTaskRepository.findAll();
+        assertThat(kept).hasSize(2).allSatisfy(w -> {
+            assertThat(w.getSourceChatRoomId()).isNull();
+            assertThat(w.getSourceChatMessageId()).isNull();
+        });
+        assertThat(kept).extracting(WorkTask::getContent)
+                .containsExactlyInAnyOrder("[요양팀] @요양팀 assigned", "[요양팀] @요양팀 done");
+    }
+
+    @Test
+    @DisplayName("B5 방을 지울 때도 같은 규칙 — 맡은 업무의 짝 업무는 남는다")
+    void deleteRoomKeepsAssignedWork() {
+        ChatMessageDTO open = task("@요양팀 open");
+        ChatMessageDTO assigned = task("@요양팀 assigned");
+        call(assigned.getId(), "take", "박요양", null);
+
+        new TransactionTemplate(txManager).executeWithoutResult(
+                st -> taskService.deleteForRoom(roomId));
+
+        assertThat(taskRepository.count()).isZero();
+        assertThat(workTaskRepository.findAll()).hasSize(1).allSatisfy(w -> {
+            assertThat(w.getContent()).isEqualTo("[요양팀] @요양팀 assigned");
+            assertThat(w.getSourceChatMessageId()).isNull();
+        });
+        assertThat(open.getId()).isNotNull();
+    }
+
+    // ───────────── B6 알림 ─────────────
+
+    @Test
+    @DisplayName("B6 내가 할게요 → 요청한 사람에게 '업무를 맡았어요', 요청한 사람이 직접 맡거나 같은 사람이 또 눌러도 알림 없음")
+    void notifyOnTake() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        org.mockito.Mockito.clearInvocations(notificationService);
+
+        call(sent.getId(), "take", "박요양", null);
+        assertThat(pushes()).hasSize(1);
+        FCMNotificationRequestDTO push = pushTo("김사무");
+        assertThat(push.getTitle()).isEqualTo("박요양 — 업무를 맡았어요");
+        assertThat(push.getType()).isEqualTo("CHAT");
+        assertThat(push.getRelatedEntityId()).isEqualTo(roomId);
+        assertThat(push.getData()).containsEntry("roomId", String.valueOf(roomId))
+                .containsEntry("messageId", String.valueOf(sent.getId()));
+
+        org.mockito.Mockito.clearInvocations(notificationService);
+        call(sent.getId(), "take", "박요양", null); // 이미 내가 맡았다
+        assertThat(pushes()).isEmpty();
+
+        ChatMessageDTO mine = task("@요양팀 내가 쓴 글");
+        org.mockito.Mockito.clearInvocations(notificationService);
+        call(mine.getId(), "take", "김사무", null); // 요청한 사람이 직접 — 본인에게는 안 간다
+        assertThat(pushes()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("B6 전달 → 받은 사람에게, 그리고 이전 담당자가 나도 받은 사람도 아니면 '넘겼어요'. 자기 자신에게는 안 간다")
+    void notifyOnAssign() {
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        call(sent.getId(), "take", "박요양", null);
+        org.mockito.Mockito.clearInvocations(notificationService);
+
+        call(sent.getId(), "assign", "김사무", "최팀장"); // 요청한 사람이 박요양 → 최팀장
+        assertThat(pushes()).hasSize(2);
+        assertThat(pushTo("최팀장").getTitle()).isEqualTo("김사무 — 업무를 맡겼어요");
+        assertThat(pushTo("박요양").getTitle()).isEqualTo("김사무 — 업무를 최팀장님에게 넘겼어요");
+
+        org.mockito.Mockito.clearInvocations(notificationService);
+        call(sent.getId(), "assign", "최팀장", "정조리"); // 담당자가 직접 넘김 — 이전 담당자(나)에게는 안 간다
+        assertThat(pushes()).hasSize(1);
+        assertThat(pushTo("정조리").getTitle()).isEqualTo("최팀장 — 업무를 맡겼어요");
+
+        org.mockito.Mockito.clearInvocations(notificationService);
+        call(sent.getId(), "assign", "김사무", "정조리"); // 같은 사람에게 다시 — 이전 담당자=받은 사람이라 한 번만
+        assertThat(pushes()).hasSize(1);
+        assertThat(pushTo("정조리")).isNotNull();
+    }
+
+    @Test
+    @DisplayName("B6 완료 알림 — 관리자가 끝내면 요청한 사람과 담당자 둘 다, 담당자가 끝내면 요청한 사람만, 요청한 사람이 끝내면 담당자만")
+    void notifyOnCompleteReal() {
+        joinAdmin();
+        ChatMessageDTO a = task("@요양팀 a");
+        call(a.getId(), "take", "박요양", null);
+        org.mockito.Mockito.clearInvocations(notificationService);
+        call(a.getId(), "complete", "원장", null);
+        assertThat(pushes()).hasSize(2);
+        assertThat(pushTo("김사무").getTitle()).isEqualTo("원장 — 업무를 완료했어요");
+        assertThat(pushTo("박요양").getTitle()).isEqualTo("원장 — 업무를 완료했어요");
+        assertThat(pushTo("원장")).isNull();
+
+        ChatMessageDTO b = task("@요양팀 b");
+        call(b.getId(), "take", "박요양", null);
+        org.mockito.Mockito.clearInvocations(notificationService);
+        call(b.getId(), "complete", "박요양", null);
+        assertThat(pushes()).hasSize(1);
+        assertThat(pushTo("김사무")).isNotNull();
+
+        ChatMessageDTO c = task("@요양팀 c");
+        call(c.getId(), "take", "박요양", null);
+        org.mockito.Mockito.clearInvocations(notificationService);
+        call(c.getId(), "complete", "김사무", null);
+        assertThat(pushes()).hasSize(1);
+        assertThat(pushTo("박요양")).isNotNull();
+
+        // 요청한 사람이 곧 담당자 — 본인이 끝내면 아무도 안 받는다(둘 다 본인)
+        ChatMessageDTO d = task("@요양팀 d");
+        call(d.getId(), "take", "김사무", null);
+        org.mockito.Mockito.clearInvocations(notificationService);
+        call(d.getId(), "complete", "김사무", null);
+        assertThat(pushes()).isEmpty();
+
+        // 요청한 사람이 곧 담당자인데 관리자가 끝내면 — 한 번만
+        ChatMessageDTO e = task("@요양팀 e");
+        call(e.getId(), "take", "김사무", null);
+        org.mockito.Mockito.clearInvocations(notificationService);
+        call(e.getId(), "complete", "원장", null);
+        assertThat(pushes()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("B6 완료 되돌리기 → 담당자와 끝낸 사람(내가 아니면)에게 '업무 완료를 되돌렸어요', 중복 없이")
+    void notifyOnReopen() {
+        joinAdmin();
+        ChatMessageDTO sent = task("@요양팀 목욕 확인");
+        call(sent.getId(), "take", "박요양", null);
+        call(sent.getId(), "complete", "원장", null); // 담당자 박요양, 끝낸 사람 원장
+        org.mockito.Mockito.clearInvocations(notificationService);
+
+        call(sent.getId(), "reopen", "김사무", null);
+        assertThat(pushes()).hasSize(2);
+        assertThat(pushTo("박요양").getTitle()).isEqualTo("김사무 — 업무 완료를 되돌렸어요");
+        assertThat(pushTo("원장").getTitle()).isEqualTo("김사무 — 업무 완료를 되돌렸어요");
+        assertThat(pushTo("김사무")).isNull();
+
+        // 담당자가 끝내고 담당자가 되돌리면 — 담당자=끝낸 사람=나, 받는 사람이 없다
+        ChatMessageDTO mine = task("@요양팀 내 일");
+        call(mine.getId(), "take", "박요양", null);
+        call(mine.getId(), "complete", "박요양", null);
+        org.mockito.Mockito.clearInvocations(notificationService);
+        call(mine.getId(), "reopen", "박요양", null);
+        assertThat(pushes()).isEmpty();
+
+        // 담당자=끝낸 사람이고 다른 사람이 되돌리면 한 번만
+        call(mine.getId(), "complete", "박요양", null);
+        org.mockito.Mockito.clearInvocations(notificationService);
+        call(mine.getId(), "reopen", "김사무", null);
+        assertThat(pushes()).hasSize(1);
+        assertThat(pushTo("박요양")).isNotNull();
+    }
+
     // ───────────── 목록·검색에도 task ─────────────
 
     @Test
@@ -518,6 +1143,51 @@ class ChatTeamTaskTest {
         assertThatThrownBy(() -> chatService.mentionTargets(roomId, id.get("이간호")))
                 .isInstanceOfSatisfying(CustomException.class,
                         e -> assertThat(e.getHttpStatus().value()).isEqualTo(403));
+    }
+
+    @Test
+    @DisplayName("멘션 대상은 기관이 만든 팀을 따른다 — 정한 순서, 여러 팀에 든 사람은 각 팀에, 새로 만든 팀도 호출할 수 있다")
+    void mentionTargetsFollowCustomTeams() {
+        teamDirectory.ensureSeeded(companyId); // 기본 팀(사무·요양·지원·야간팀)
+        new TransactionTemplate(txManager).executeWithoutResult(s -> {
+            var teams = teamRepository.findByCompanyIdOrderBySortOrderAscIdAsc(companyId);
+            var support = teams.stream().filter(t -> t.getName().equals("지원팀")).findFirst().orElseThrow();
+            var office = teams.stream().filter(t -> t.getName().equals("사무팀")).findFirst().orElseThrow();
+            // 박요양은 지원팀도 겸임, 지원팀을 맨 앞으로, 한대표는 새 팀으로
+            teamMemberRepository.save(new com.silverithm.vehicleplacementsystem.entity.CompanyTeamMember(
+                    support.getId(), Long.valueOf(id.get("박요양"))));
+            support.moveTo(-1);
+            office.moveTo(10);
+            teamRepository.save(support);
+            teamRepository.save(office);
+            var fresh = teamRepository.save(new com.silverithm.vehicleplacementsystem.entity.CompanyTeam(
+                    companyId, "새벽팀", 11));
+            teamMemberRepository.save(new com.silverithm.vehicleplacementsystem.entity.CompanyTeamMember(
+                    fresh.getId(), Long.valueOf(id.get("한대표"))));
+        });
+
+        MentionTargetsDto targets = chatService.mentionTargets(roomId, id.get("김사무"));
+        assertThat(targets.teams()).extracting("name").containsExactly("지원팀", "요양팀", "야간팀", "사무팀", "새벽팀");
+        assertThat(targets.teams().get(0).members()).extracting("name").containsExactly("박요양", "정조리");
+        assertThat(targets.teams().get(1).members()).extracting("name").containsExactly("박요양", "최팀장");
+        assertThat(targets.teams().get(4).members()).extracting("name").containsExactly("한대표");
+
+        // 새 팀도 부를 수 있다 — 팀 호출 알림도 그 팀 사람에게
+        ChatMessageDTO sent = send("김사무", "@새벽팀 문 잠금 확인");
+        assertThat(sent.getTask()).isNotNull();
+        assertThat(sent.getTask().teams()).containsExactly("새벽팀");
+        assertThat(pushTo("한대표").getTitle()).endsWith("— 새벽팀을 호출했어요");
+        // 겸임한 박요양은 지원팀 호출에도 요양팀 호출에도 불린다
+        ChatMessageDTO support = send("김사무", "@지원팀 식자재 확인");
+        assertThat(support.getTask().teams()).containsExactly("지원팀");
+        // 사무팀을 팀 없음으로 만들면(팀 지움) 더는 부를 수 없다
+        new TransactionTemplate(txManager).executeWithoutResult(s ->
+                teamRepository.findByCompanyIdOrderBySortOrderAscIdAsc(companyId).stream()
+                        .filter(t -> t.getName().equals("사무팀")).forEach(t -> {
+                            teamMemberRepository.deleteByTeamId(t.getId());
+                            teamRepository.delete(t);
+                        }));
+        assertThat(send("최팀장", "@사무팀 서류").getTask()).isNull();
     }
 
     // ───────────── JSON ─────────────

@@ -456,6 +456,12 @@ public class ChatController {
         return changeTask(messageId, "reopen", null);
     }
 
+    /** 업무 아님 — 아무도 안 맡은 업무를 요청한 사람·관리자가 업무에서 뺀다 */
+    @PostMapping("/messages/{messageId}/task/dismiss")
+    public ResponseEntity<?> dismissTask(@PathVariable Long messageId) {
+        return changeTask(messageId, "dismiss", null);
+    }
+
     private ResponseEntity<?> changeTask(Long messageId, String action, String assigneeUserId) {
         try {
             String callerId = chatCallerResolver.currentChatUserId();

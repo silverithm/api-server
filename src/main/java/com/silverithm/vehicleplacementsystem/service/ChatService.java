@@ -764,6 +764,18 @@ public class ChatService {
         return dto;
     }
 
+    /** 글을 고친 뒤 팀 멘션을 다시 본다 — 실패해도 글 수정은 되돌리지 않는다 */
+    private void recheckTaskAfterEdit(Long messageId) {
+        if (chatTaskService == null) {
+            return;
+        }
+        try {
+            chatTaskService.recheckAfterEdit(messageId);
+        } catch (Exception e) {
+            log.error("[Chat Service] 고친 글의 팀 멘션 재검사 실패: messageId={}, error={}", messageId, e.getMessage());
+        }
+    }
+
     private void createTaskFor(ChatMessageDTO dto) {
         if (chatTaskService == null) {
             return;
@@ -786,7 +798,7 @@ public class ChatService {
     }
 
     /**
-     * 글에 붙은 업무를 바꾼다 — action: take(내가 할게요) | assign(전달) | complete | reopen.
+     * 글에 붙은 업무를 바꾼다 — action: take(내가 할게요) | assign(전달) | complete | reopen | dismiss(업무 아님).
      * 바뀐 글을 방 전체에 TASK_UPDATED로 알리고, 같은 글을 돌려준다.
      */
     @Transactional
@@ -794,22 +806,56 @@ public class ChatService {
         if (chatTaskService == null) {
             throw new CustomException("업무 기능을 쓸 수 없어요", HttpStatus.SERVICE_UNAVAILABLE);
         }
-        ChatMessage message = switch (action) {
-            case "take" -> chatTaskService.take(messageId, callerChatUserId);
-            case "assign" -> chatTaskService.assignTo(messageId, callerChatUserId, assigneeUserId);
-            case "complete" -> chatTaskService.complete(messageId, callerChatUserId);
-            case "reopen" -> chatTaskService.reopen(messageId, callerChatUserId);
-            default -> throw new CustomException("알 수 없는 동작이에요", HttpStatus.BAD_REQUEST);
-        };
+        ChatMessage message;
+        try {
+            message = switch (action) {
+                case "take" -> chatTaskService.take(messageId, callerChatUserId);
+                case "assign" -> chatTaskService.assignTo(messageId, callerChatUserId, assigneeUserId);
+                case "complete" -> chatTaskService.complete(messageId, callerChatUserId);
+                case "reopen" -> chatTaskService.reopen(messageId, callerChatUserId);
+                case "dismiss" -> chatTaskService.dismiss(messageId, callerChatUserId);
+                default -> throw new CustomException("알 수 없는 동작이에요", HttpStatus.BAD_REQUEST);
+            };
+        } catch (org.springframework.dao.OptimisticLockingFailureException e) {
+            // 동시에 눌러 낙관적 잠금에서 졌다 — 서비스가 flush에서 먼저 잡지만, 커밋 단계에서 터져도 같은 답
+            throw new CustomException(ChatTaskService.CONFLICT_RACE, HttpStatus.CONFLICT);
+        }
         Long roomId = message.getChatRoom().getId();
-        int readCount = readCounts(List.of(messageId)).getOrDefault(messageId, 0L).intValue();
-        ChatMessageDTO dto = ChatMessageDTO.fromEntityWithReadCount(message, readCount);
-        dto.setReactions(buildReactionSummaries(
-                chatMessageReactionRepository.findByMessageIdIn(List.of(messageId)), callerChatUserId));
-        attachTasks(List.of(dto));
+        ChatMessageDTO dto = taskMessageDto(message, callerChatUserId);
         afterCommit(() -> messagingTemplate.convertAndSend(
                 "/topic/chat/" + roomId, ChatWebSocketMessage.taskUpdatedEvent(roomId, dto)));
         return dto;
+    }
+
+    private ChatMessageDTO taskMessageDto(ChatMessage message, String viewerChatUserId) {
+        Long messageId = message.getId();
+        int readCount = readCounts(List.of(messageId)).getOrDefault(messageId, 0L).intValue();
+        ChatMessageDTO dto = ChatMessageDTO.fromEntityWithReadCount(message, readCount);
+        dto.setReactions(buildReactionSummaries(
+                chatMessageReactionRepository.findByMessageIdIn(List.of(messageId)), viewerChatUserId));
+        attachTasks(List.of(dto));
+        return dto;
+    }
+
+    /**
+     * 업무진행도에서 짝 업무가 바뀌어(담당자·수행도·삭제) 채팅 업무가 따라갔다 — 커밋된 뒤에 방 전체에 알린다.
+     * 새 트랜잭션에서 읽는다(커밋이 끝난 트랜잭션에는 쓸 수 없고, 읽기만 하면 된다).
+     */
+    @org.springframework.transaction.event.TransactionalEventListener(
+            phase = org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT)
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW, readOnly = true)
+    public void onChatTaskChanged(ChatTaskChangedEvent event) {
+        try {
+            ChatMessage message = chatMessageRepository.findById(event.messageId()).orElse(null);
+            if (message == null) {
+                return;
+            }
+            Long roomId = message.getChatRoom().getId();
+            ChatMessageDTO dto = taskMessageDto(message, null);
+            messagingTemplate.convertAndSend("/topic/chat/" + roomId, ChatWebSocketMessage.taskUpdatedEvent(roomId, dto));
+        } catch (Exception e) {
+            log.error("[Chat Service] 업무 변경 방송 실패: messageId={}, error={}", event.messageId(), e.getMessage());
+        }
     }
 
     /** 방의 '@' 선택창에 쓸 팀·어르신 */
@@ -978,6 +1024,7 @@ public class ChatService {
         }
 
         // 고친 사실을 방 전체에 알린다. 없으면 상대 화면은 다시 들어올 때까지 옛 내용을 그대로 보여준다.
+        recheckTaskAfterEdit(messageId);
         ChatMessageDTO dto = ChatMessageDTO.fromEntity(message);
         attachTasks(List.of(dto));
         messagingTemplate.convertAndSend(

@@ -45,6 +45,13 @@ public class WorkTaskService {
     private final WorkTaskRepository tasks;
     private final WorkTaskNotifier notifier;
 
+    /**
+     * 채팅에서 만들어진 짝 업무를 고치거나 지우면 채팅 업무가 따라간다. 생성자 인자가 아니라 필드로 받는다 —
+     * 이 서비스를 직접 조립하는 테스트가 이 값 없이도 돌게 하려는 것이다(없으면 동기화만 꺼진다).
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ChatTaskService chatTasks;
+
     /** 진행 중(중요도 → 기한 → 등록순), 그 아래 최근 끝낸 것(늦게 끝낸 순) */
     @Transactional(readOnly = true)
     public List<WorkTaskDto.View> list() {
@@ -78,6 +85,7 @@ public class WorkTaskService {
         task.fill(v.content(), v.importance(), v.progress(), v.dueDate());
         List<WorkTaskAssignee> added = task.reconcileAssignees(assigneesOf(input, caller));
         WorkTask saved = tasks.saveAndFlush(task);
+        syncChat(saved, wasDone, caller);
 
         List<WorkTaskNotifier.Message> messages = new ArrayList<>(assignedMessages(saved, added, caller));
         messages.addAll(finishedMessage(saved, wasDone, caller));
@@ -94,6 +102,7 @@ public class WorkTaskService {
         boolean wasDone = task.isDone();
         task.fill(task.getContent(), task.getImportance(), validProgress(progress), task.getDueDate());
         WorkTask saved = tasks.saveAndFlush(task);
+        syncChat(saved, wasDone, caller);
         notifier.sendAfterCommit(finishedMessage(saved, wasDone, caller));
         return toView(saved, caller);
     }
@@ -105,7 +114,16 @@ public class WorkTaskService {
         if (!canDelete(task, caller)) {
             throw new CustomException("관리자나 등록한 사람만 지울 수 있습니다", HttpStatus.FORBIDDEN);
         }
+        if (chatTasks != null && task.getSourceChatMessageId() != null) {
+            chatTasks.dismissForDeletedWorkTask(task);
+        }
         tasks.delete(task);
+    }
+
+    private void syncChat(WorkTask saved, boolean wasDone, WorkTaskAccess.Caller caller) {
+        if (chatTasks != null && saved.getSourceChatMessageId() != null) {
+            chatTasks.syncFromWorkTask(saved, wasDone, caller.personId(), caller.name());
+        }
     }
 
     // ─── 권한 ───
