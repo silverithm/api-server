@@ -15,6 +15,13 @@ import com.silverithm.vehicleplacementsystem.lab.entity.LabGuideDelivery;
 import com.silverithm.vehicleplacementsystem.lab.entity.LabPolicyDoc;
 import com.silverithm.vehicleplacementsystem.lab.entity.LabTransportLog;
 import com.silverithm.vehicleplacementsystem.lab.entity.LabTransportVehicle;
+import com.silverithm.vehicleplacementsystem.lab.entity.LabTransportAttendSettings;
+import com.silverithm.vehicleplacementsystem.lab.entity.LabTransportCheck;
+import com.silverithm.vehicleplacementsystem.lab.entity.LabTransportHome;
+import com.silverithm.vehicleplacementsystem.lab.entity.LabTransportTrip;
+import com.silverithm.vehicleplacementsystem.lab.entity.LabTransportTripPoint;
+import com.silverithm.vehicleplacementsystem.lab.entity.LabTransportTripStop;
+import com.silverithm.vehicleplacementsystem.lab.entity.LabTransportVehicleQr;
 import com.silverithm.vehicleplacementsystem.lab.entity.LabVaccination;
 import com.silverithm.vehicleplacementsystem.lab.entity.LabBankStatement;
 import com.silverithm.vehicleplacementsystem.lab.entity.LabBathLog;
@@ -194,7 +201,15 @@ class LabSchemaValidationTest {
                         .addAnnotatedClass(LabCarePlanChange.class)
                         // 12차(V1.107.0)
                         .addAnnotatedClass(LabFacilityProfile.class)
-                        .addAnnotatedClass(LabFacilityLog.class);
+                        .addAnnotatedClass(LabFacilityLog.class)
+                        // 송영 출퇴근(V1.117.0)
+                        .addAnnotatedClass(LabTransportAttendSettings.class)
+                        .addAnnotatedClass(LabTransportHome.class)
+                        .addAnnotatedClass(LabTransportVehicleQr.class)
+                        .addAnnotatedClass(LabTransportCheck.class)
+                        .addAnnotatedClass(LabTransportTrip.class)
+                        .addAnnotatedClass(LabTransportTripPoint.class)
+                        .addAnnotatedClass(LabTransportTripStop.class);
                 Metadata metadata = sources.buildMetadata();
                 // 세션 팩토리를 만드는 순간 표와 엔티티를 대조한다. 어긋난 컬럼·타입이 있으면
                 // SchemaManagementException으로 실패한다

@@ -29,7 +29,8 @@ public class WebMvcConfig implements WebMvcConfigurer {
         // 실험실은 허용된 기관의 관리자에게만 — 열려 있는지 묻는 /access는 누구나 물을 수 있어야 해서 뺀다.
         registry.addInterceptor(labGuardInterceptor)
                 .addPathPatterns("/api/v1/lab/**")
-                .excludePathPatterns("/api/v1/lab/access");
+                // 송영 기사 화면(/drive)은 직원 계정이 쓰므로 관리자 가드에서 빼고, 서비스가 직접 판정한다.
+                .excludePathPatterns("/api/v1/lab/access", "/api/v1/lab/drive/**");
         // 인증된 쓰기 요청의 감사 로그 (누가·언제·무엇을)
         registry.addInterceptor(auditLogInterceptor)
                 .addPathPatterns("/api/**");

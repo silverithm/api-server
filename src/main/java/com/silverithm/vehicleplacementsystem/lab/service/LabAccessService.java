@@ -65,6 +65,23 @@ public class LabAccessService {
         return requireCaller().companyId();
     }
 
+    /**
+     * 송영 기사 화면(/api/v1/lab/drive/**)의 요청자 — 관리자일 필요는 없고, 실험실이 열린 기관의 직원 계정이면 된다.
+     * 관리자 전용 계정(AppUser)은 직원이 아니라 출퇴근을 찍을 수 없다. 기관은 늘 토큰에서 정한다.
+     * 기존 관리자 판정({@link #requireCaller()})은 건드리지 않는다.
+     */
+    public DriverCaller requireDriver() {
+        String username = authenticatedUsername();
+        Optional<Long> companyId = username == null ? Optional.empty()
+                : callerCompanyResolver.resolveCompanyId(username);
+        if (companyId.isEmpty() || !labCompanyIds.contains(companyId.get())) {
+            throw new CustomException(NOT_OPEN, HttpStatus.FORBIDDEN);
+        }
+        Member member = memberRepository.findByUsername(username)
+                .orElseThrow(() -> new CustomException("직원 계정으로만 출퇴근을 기록할 수 있어요", HttpStatus.FORBIDDEN));
+        return new DriverCaller(member.getId(), companyId.get());
+    }
+
     private Optional<Caller> resolveCaller() {
         String username = authenticatedUsername();
         if (username == null) {
@@ -133,5 +150,9 @@ public class LabAccessService {
 
     /** 실험실을 쓸 수 있는 요청자 — 식별자(수정자 표기용)와 소속 기관 */
     public record Caller(String username, Long companyId) {
+    }
+
+    /** 송영 기사 화면의 요청자 — 직원 id와 소속 기관 */
+    public record DriverCaller(Long memberId, Long companyId) {
     }
 }

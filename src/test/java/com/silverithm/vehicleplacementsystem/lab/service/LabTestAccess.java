@@ -15,6 +15,8 @@ public class LabTestAccess extends LabAccessService {
     public String username = "admin@forest.kr";
     /** 작성자로 남는 사람 이름 — 로그인 식별자(이메일)가 아니어야 한다 */
     public String displayName = "숲속 관리자";
+    /** 기사 화면 요청자(직원 id) — 테스트가 정한다 */
+    public Long driverMemberId;
 
     public LabTestAccess() {
         super("4", null, null, null);
@@ -28,6 +30,15 @@ public class LabTestAccess extends LabAccessService {
     @Override
     public Caller requireCaller() {
         return new Caller(username, companyId);
+    }
+
+    @Override
+    public DriverCaller requireDriver() {
+        if (driverMemberId == null) {
+            throw new com.silverithm.vehicleplacementsystem.exception.CustomException(
+                    "직원 계정으로만 출퇴근을 기록할 수 있어요", org.springframework.http.HttpStatus.FORBIDDEN);
+        }
+        return new DriverCaller(driverMemberId, companyId);
     }
 
     @Override

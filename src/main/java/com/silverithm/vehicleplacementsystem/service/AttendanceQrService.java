@@ -120,7 +120,7 @@ public class AttendanceQrService {
     }
 
     /** 처음 부르면 기관 좌표(company_latitude/longitude)로 장소를 만든다 */
-    AttendanceSite siteOf(Company company) {
+    public AttendanceSite siteOf(Company company) {
         return siteRepository.findByCompanyId(company.getId()).orElseGet(() -> {
             Double lat = company.getCompanyAddress() == null ? null : company.getCompanyAddress().getLatitude();
             Double lng = company.getCompanyAddress() == null ? null : company.getCompanyAddress().getLongitude();
@@ -139,7 +139,7 @@ public class AttendanceQrService {
                 site.getAddressLabel(), site.getUpdatedAt(), site.isConfigured());
     }
 
-    static String newToken() {
+    public static String newToken() {
         byte[] bytes = new byte[24];
         RANDOM.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes); // 32자
