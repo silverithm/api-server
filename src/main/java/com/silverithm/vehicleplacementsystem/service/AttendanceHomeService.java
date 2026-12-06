@@ -11,25 +11,19 @@ import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeRow;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeSettings;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeSettingsInput;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.Homes;
-import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.Person;
 import com.silverithm.vehicleplacementsystem.entity.AttendanceSite;
-import com.silverithm.vehicleplacementsystem.entity.AttendanceTransportStaff;
 import com.silverithm.vehicleplacementsystem.entity.Company;
 import com.silverithm.vehicleplacementsystem.entity.ElderHomeLocation;
 import com.silverithm.vehicleplacementsystem.entity.Elderly;
 import com.silverithm.vehicleplacementsystem.entity.EmployeeAttendance;
-import com.silverithm.vehicleplacementsystem.entity.Member;
 import com.silverithm.vehicleplacementsystem.exception.CustomException;
 import com.silverithm.vehicleplacementsystem.repository.AttendanceSiteRepository;
-import com.silverithm.vehicleplacementsystem.repository.AttendanceTransportStaffRepository;
 import com.silverithm.vehicleplacementsystem.repository.ElderHomeLocationRepository;
 import com.silverithm.vehicleplacementsystem.repository.ElderRepository;
-import com.silverithm.vehicleplacementsystem.repository.MemberRepository;
 import com.silverithm.vehicleplacementsystem.util.GeoDistance;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,8 +35,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 어르신 댁 출퇴근 (2026-12-06 숲속 요청) — "차량 코스는 고정인데 결석하시는 분 때문에 출근 위치가 매일 달라진다".
- * 송영 담당은 위치가 있는 어르신 댁 중 가장 가까운 곳에서 반경 안이면 출퇴근이 된다.
- * 어르신 댁 위치는 주소(카카오 로컬)·관리자 지도·송영 담당의 '댁 앞에서 등록' 세 길로 모인다.
+ * 기관이 켜면 모든 직원·관리자가, 위치가 있는 어르신 댁 중 가장 가까운 곳에서 반경 안이면 출퇴근이 된다.
+ * (12/7 송영 담당 지정을 없앴다 — 숲속 송영 배차표가 10/21 뒤로 관리되지 않아, 지정에 묶으면 출퇴근이 막힌다)
+ * 어르신 댁 위치는 주소(카카오 로컬)·관리자 지도·직원의 '댁 앞에서 등록' 세 길로 모인다.
+ * 센터 안에서 잘못 누르면 AT_CENTER로 QR을 안내하고, 센터 자리를 어르신 댁으로 등록하지 못하게 막는다.
  * 기록은 QR과 같은 employee_attendance 행에 방식 HOME으로 쓴다({@link AttendanceQrService#record}).
  */
 @Service
@@ -56,26 +52,21 @@ public class AttendanceHomeService {
 
     private final AttendanceQrService qr;
     private final AttendanceSiteRepository siteRepository;
-    private final AttendanceTransportStaffRepository staffRepository;
     private final ElderHomeLocationRepository homeRepository;
     private final ElderRepository elderRepository;
-    private final MemberRepository memberRepository;
     private final KakaoLocalClient kakao;
 
     public AttendanceHomeService(AttendanceQrService qr, AttendanceSiteRepository siteRepository,
-                                 AttendanceTransportStaffRepository staffRepository,
                                  ElderHomeLocationRepository homeRepository, ElderRepository elderRepository,
-                                 MemberRepository memberRepository, KakaoLocalClient kakao) {
+                                 KakaoLocalClient kakao) {
         this.qr = qr;
         this.siteRepository = siteRepository;
-        this.staffRepository = staffRepository;
         this.homeRepository = homeRepository;
         this.elderRepository = elderRepository;
-        this.memberRepository = memberRepository;
         this.kakao = kakao;
     }
 
-    // ───────────── 송영 담당이 댁 근처에서 찍는다 ─────────────
+    // ───────────── 직원이 어르신 댁 근처에서 찍는다 ─────────────
 
     @Transactional
     public HomeCheckResponse homeCheck(HomeCheckRequest request) {
@@ -89,8 +80,7 @@ public class AttendanceHomeService {
         Double lng = request == null ? null : request.longitude();
         Double accuracy = request == null ? null : request.accuracyM();
 
-        if (site == null || !site.isHomeCheckOn() || !staffRepository.existsByCompanyIdAndPersonKey(companyId,
-                person.key())) {
+        if (site == null || !site.isHomeCheckOn()) {
             return reject(person, now, time, "NOT_ALLOWED", null, radius, null, null, false, lat, lng, accuracy);
         }
         boolean canRegister = site.isHomeRegisterOn() && hasUnregistered(companyId);
@@ -110,6 +100,10 @@ public class AttendanceHomeService {
                 best = d;
                 nearest = h;
             }
+        }
+        if ((nearest == null || best > radius) && atCenter(site, lat, lng)) {
+            // 센터에서 '어르신 댁에서'를 눌렀다 — QR로 안내하고 센터 자리를 댁으로 등록하지 못하게 한다
+            return reject(person, now, time, "AT_CENTER", null, radius, null, null, false, lat, lng, accuracy);
         }
         if (nearest == null) {
             return reject(person, now, time, "NO_HOMES", null, radius, null, null, canRegister, lat, lng, accuracy);
@@ -139,9 +133,9 @@ public class AttendanceHomeService {
                 AttendanceQrService.hhmm(row == null ? null : row.getCheckOutTime()), canRegister);
     }
 
-    // ───────────── 송영 담당이 댁 앞에서 위치를 등록한다 ─────────────
+    // ───────────── 직원이 댁 앞에서 위치를 등록한다 ─────────────
 
-    /** 위치가 없는 어르신(이름순) — 송영 담당이 '여기를 어르신 댁으로 등록'할 때 고른다 */
+    /** 위치가 없는 어르신(이름순) — 직원이 '여기를 어르신 댁으로 등록'할 때 고른다 */
     @Transactional(readOnly = true)
     public List<ElderRef> unregistered() {
         AttendanceQrService.Person person = requireRegistrar();
@@ -169,6 +163,9 @@ public class AttendanceHomeService {
         if (homeRepository.existsById(elder.getId())) {
             throw new CustomException("이미 위치가 있어요. 바꾸려면 관리자에게 말씀해 주세요", HttpStatus.CONFLICT);
         }
+        if (atCenter(siteRepository.findByCompanyId(companyId).orElse(null), input.latitude(), input.longitude())) {
+            throw new CustomException("센터 안에서는 어르신 댁으로 등록할 수 없어요", HttpStatus.BAD_REQUEST);
+        }
         ElderHomeLocation home = new ElderHomeLocation(elder.getId(), companyId)
                 .place(input.latitude(), input.longitude(), ElderHomeLocation.DRIVER, person.name(), qr.now());
         return row(elder, homeRepository.save(home));
@@ -177,9 +174,8 @@ public class AttendanceHomeService {
     private AttendanceQrService.Person requireRegistrar() {
         AttendanceQrService.Person person = qr.requirePerson();
         AttendanceSite site = siteRepository.findByCompanyId(person.company().getId()).orElse(null);
-        if (site == null || !site.isHomeCheckOn() || !site.isHomeRegisterOn()
-                || !staffRepository.existsByCompanyIdAndPersonKey(person.company().getId(), person.key())) {
-            throw new CustomException("송영 담당만 어르신 댁 위치를 등록할 수 있어요", HttpStatus.FORBIDDEN);
+        if (site == null || !site.isHomeCheckOn() || !site.isHomeRegisterOn()) {
+            throw new CustomException("기관에서 어르신 댁 위치 등록을 꺼 두었어요", HttpStatus.FORBIDDEN);
         }
         return person;
     }
@@ -317,7 +313,7 @@ public class AttendanceHomeService {
                 qr.now()));
     }
 
-    // ───────────── 관리자: 설정·송영 담당 ─────────────
+    // ───────────── 관리자: 설정 ─────────────
 
     @Transactional
     public HomeSettings settings() {
@@ -340,36 +336,19 @@ public class AttendanceHomeService {
         site.updateHomeCheck(input.homeCheckOn() == null ? site.isHomeCheckOn() : input.homeCheckOn(), radius,
                 input.homeRegisterOn() == null ? site.isHomeRegisterOn() : input.homeRegisterOn(), caller.name());
         siteRepository.save(site);
-        if (input.staff() != null) {
-            Set<String> allowed = qr.peopleOf(company, activeMembers(company)).stream()
-                    .map(AttendanceQrService.Person::key).collect(Collectors.toSet());
-            Set<String> wanted = new LinkedHashSet<>();
-            for (String key : input.staff()) {
-                if (key == null || !allowed.contains(key.trim())) {
-                    throw new CustomException("송영 담당으로 고를 수 없는 사람이 있어요", HttpStatus.BAD_REQUEST);
-                }
-                wanted.add(key.trim());
-            }
-            staffRepository.deleteAllInCompany(company.getId());
-            LocalDateTime now = qr.now();
-            wanted.forEach(k -> staffRepository.save(new AttendanceTransportStaff(company.getId(), k, now)));
-        }
         return settingsView(company, site);
     }
 
     private HomeSettings settingsView(Company company, AttendanceSite site) {
-        List<Person> people = qr.peopleOf(company, activeMembers(company)).stream()
-                .map(p -> new Person(p.key(), p.name(), p.position(), p.admin())).toList();
-        Set<String> present = people.stream().map(Person::personId).collect(Collectors.toSet());
-        // 그만둔 직원은 송영 담당 목록에서도 빠져 보인다(행은 다음 저장 때 지워진다)
-        List<String> staff = staffRepository.findByCompanyIdOrderByIdAsc(company.getId()).stream()
-                .map(AttendanceTransportStaff::getPersonKey).filter(present::contains).toList();
-        return new HomeSettings(site.isHomeCheckOn(), site.getHomeRadiusM(), site.isHomeRegisterOn(), staff, people);
+        return new HomeSettings(site.isHomeCheckOn(), site.getHomeRadiusM(), site.isHomeRegisterOn());
     }
 
-    private List<Member> activeMembers(Company company) {
-        return memberRepository.findByCompanyAndStatus(company, Member.MemberStatus.ACTIVE).stream()
-                .sorted(Comparator.comparing(m -> m.getName() == null ? "" : m.getName())).toList();
+    /** 센터 위치가 정해져 있고 그 반경(QR 출퇴근 반경) 안이면 센터 안으로 본다 */
+    static boolean atCenter(AttendanceSite site, Double lat, Double lng) {
+        if (site == null || site.getLatitude() == null || site.getLongitude() == null || !validCoord(lat, lng)) {
+            return false;
+        }
+        return GeoDistance.meters(lat, lng, site.getLatitude(), site.getLongitude()) <= site.getRadiusM();
     }
 
     // ───────────── 도우미 ─────────────

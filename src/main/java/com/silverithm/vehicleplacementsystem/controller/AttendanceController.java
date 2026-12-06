@@ -65,7 +65,7 @@ public class AttendanceController {
         return ResponseEntity.ok(attendanceQrService.saveRecord(input));
     }
 
-    // ==================== 어르신 댁 출퇴근 (송영 담당, 2026-12-06) ====================
+    // ==================== 어르신 댁 출퇴근 (2026-12-06, 12/7 모든 직원) ====================
 
     @PostMapping("/home-check")
     public ResponseEntity<AttendanceQrDto.HomeCheckResponse> homeCheck(

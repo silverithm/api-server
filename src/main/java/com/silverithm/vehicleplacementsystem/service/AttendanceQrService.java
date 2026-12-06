@@ -13,7 +13,6 @@ import com.silverithm.vehicleplacementsystem.entity.VacationRequest;
 import com.silverithm.vehicleplacementsystem.exception.CustomException;
 import com.silverithm.vehicleplacementsystem.repository.AttendanceScanLogRepository;
 import com.silverithm.vehicleplacementsystem.repository.AttendanceSiteRepository;
-import com.silverithm.vehicleplacementsystem.repository.AttendanceTransportStaffRepository;
 import com.silverithm.vehicleplacementsystem.repository.CompanyRepository;
 import com.silverithm.vehicleplacementsystem.repository.ElderRepository;
 import com.silverithm.vehicleplacementsystem.repository.EmployeeAttendanceRepository;
@@ -74,7 +73,6 @@ public class AttendanceQrService {
     private final TeamDirectory teamDirectory;
     private final UserRepository userRepository;
     private final ElderRepository elderRepository;
-    private final AttendanceTransportStaffRepository staffRepository;
     private Clock clock = Clock.system(SEOUL);
 
     /**
@@ -105,8 +103,7 @@ public class AttendanceQrService {
                                WorkTaskAccess access,
                                TeamDirectory teamDirectory,
                                UserRepository userRepository,
-                               ElderRepository elderRepository,
-                               AttendanceTransportStaffRepository staffRepository) {
+                               ElderRepository elderRepository) {
         this.siteRepository = siteRepository;
         this.scanLogRepository = scanLogRepository;
         this.attendanceRepository = attendanceRepository;
@@ -117,7 +114,6 @@ public class AttendanceQrService {
         this.teamDirectory = teamDirectory;
         this.userRepository = userRepository;
         this.elderRepository = elderRepository;
-        this.staffRepository = staffRepository;
     }
 
     /** 테스트에서 시각을 고정한다 */
@@ -338,12 +334,11 @@ public class AttendanceQrService {
         return new MyRecords(todayRecord, records, waysOf(person), person.admin());
     }
 
-    /** 이 사람이 쓸 수 있는 방식 — 어르신 댁은 기관이 켰고 송영 담당일 때만 */
+    /** 이 사람이 쓸 수 있는 방식 — 어르신 댁은 기관이 켰으면 모두(직원·관리자) */
     Ways waysOf(Person person) {
         AttendanceSite site = siteRepository.findByCompanyId(person.company().getId()).orElse(null);
         int radius = site == null ? AttendanceSite.DEFAULT_HOME_RADIUS_M : site.getHomeRadiusM();
-        boolean home = site != null && site.isHomeCheckOn()
-                && staffRepository.existsByCompanyIdAndPersonKey(person.company().getId(), person.key());
+        boolean home = site != null && site.isHomeCheckOn();
         return new Ways(true, home, radius, home && site.isHomeRegisterOn());
     }
 
@@ -365,7 +360,6 @@ public class AttendanceQrService {
         dayRows.forEach(a -> byPerson.put(keyOf(a), a));
         List<VacationRequest> vacations = vacationRequestRepository.findByCompanyAndDate(company, date).stream()
                 .filter(v -> v.getStatus() == VacationRequest.VacationStatus.APPROVED).toList();
-        Set<String> staff = staffKeys(company.getId());
 
         Map<Long, List<String>> teamsOf = teamDirectory.teamsByMemberId(company.getId(),
                 members.stream().map(Member::getId).toList());
@@ -398,7 +392,7 @@ public class AttendanceQrService {
                     a == null ? null : a.getCheckInDistanceM(),
                     a == null ? null : hhmm(a.getCheckOutTime()), a == null ? null : a.getCheckOutMethod(),
                     a == null ? null : a.getCheckOutDistanceM(), vacation, a == null ? null : a.getNote(),
-                    p.key(), p.admin(), staff.contains(p.key()),
+                    p.key(), p.admin(),
                     a == null ? null : place(elders, a.getCheckInElderlyId()),
                     a == null ? null : place(elders, a.getCheckOutElderlyId()),
                     a == null ? null : elders.get(a.getCheckInElderlyId()),
@@ -467,12 +461,6 @@ public class AttendanceQrService {
                 : memberRepository.findById(l.getMemberId()).map(Member::getName).orElse(null);
     }
 
-    Set<String> staffKeys(Long companyId) {
-        Set<String> out = new HashSet<>();
-        staffRepository.findByCompanyIdOrderByIdAsc(companyId).forEach(s -> out.add(s.getPersonKey()));
-        return out;
-    }
-
     /** 기록들이 가리키는 어르신 id(출근·퇴근) */
     static Set<Long> elderIdsOf(Collection<EmployeeAttendance> rows) {
         Set<Long> ids = new HashSet<>();
@@ -506,8 +494,9 @@ public class AttendanceQrService {
         return name == null || name.isBlank() ? null : name + " 어르신 댁";
     }
 
+    /** AT_CENTER는 센터에서 '어르신 댁에서'를 잘못 누른 안내라 실패로 세지 않는다 */
     private static boolean isFailure(String result) {
-        return !Set.of("CHECK_IN", "CHECK_OUT", "NEED_CONFIRM_CHECK_OUT").contains(result);
+        return !Set.of("CHECK_IN", "CHECK_OUT", "NEED_CONFIRM_CHECK_OUT", "AT_CENTER").contains(result);
     }
 
     private static String vacationLabel(Person p, List<VacationRequest> vacations) {

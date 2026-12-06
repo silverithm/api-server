@@ -76,7 +76,6 @@ class AttendanceQrServiceTest {
     @Autowired CompanyTeamSeedRepository teamSeedRepository;
     @Autowired UserRepository userRepository;
     @Autowired ElderRepository elderRepository;
-    @Autowired AttendanceTransportStaffRepository staffRepository;
 
     WorkTaskAccess access = mock(WorkTaskAccess.class);
     AttendanceQrService service;
@@ -93,8 +92,7 @@ class AttendanceQrServiceTest {
         kim = member("김요양", "요양보호사", company);
         member("이간호", "간호사", company);
         service = new AttendanceQrService(siteRepository, scanLogRepository, attendanceRepository, memberRepository,
-                companyRepository, vacationRequestRepository, access, teamDirectory, userRepository, elderRepository,
-                staffRepository);
+                companyRepository, vacationRequestRepository, access, teamDirectory, userRepository, elderRepository);
         at(NINE);
         asMember(kim);
         token = service.siteOf(company).getQrToken(); // 기관 좌표로 장소가 만들어진다
@@ -365,7 +363,7 @@ class AttendanceQrServiceTest {
         assertThat(daily.get("rows").get(0).fieldNames()).toIterable().containsExactlyInAnyOrder(
                 "memberId", "name", "position", "team", "teams", "checkInTime", "checkInMethod", "checkInDistanceM",
                 "checkOutTime", "checkOutMethod", "checkOutDistanceM", "vacation", "note",
-                "personId", "admin", "transportStaff", "checkInPlace", "checkOutPlace", "checkInElderName",
+                "personId", "admin", "checkInPlace", "checkOutPlace", "checkInElderName",
                 "checkOutElderName");
         var monthly = mapper.readTree(mapper.writeValueAsString(service.monthly("2026-11")));
         assertThat(monthly.get("members").get(0).fieldNames()).toIterable()

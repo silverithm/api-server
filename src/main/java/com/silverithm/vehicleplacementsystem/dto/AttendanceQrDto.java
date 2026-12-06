@@ -35,7 +35,7 @@ public final class AttendanceQrDto {
                               String checkInElderName, String checkOutElderName) {
     }
 
-    /** 이 사람이 쓸 수 있는 출퇴근 방식 — home은 어르신 댁 출퇴근이 켜져 있고 송영 담당일 때 */
+    /** 이 사람이 쓸 수 있는 출퇴근 방식 — home은 기관이 어르신 댁 출퇴근을 켰을 때(모든 직원·관리자) */
     public record Ways(boolean qr, boolean home, int homeRadiusM, boolean homeRegister) {
     }
 
@@ -50,7 +50,7 @@ public final class AttendanceQrDto {
                            String checkInTime,
                            String checkInMethod, Integer checkInDistanceM, String checkOutTime,
                            String checkOutMethod, Integer checkOutDistanceM, String vacation, String note,
-                           String personId, boolean admin, boolean transportStaff,
+                           String personId, boolean admin,
                            String checkInPlace, String checkOutPlace,
                            String checkInElderName, String checkOutElderName) {
     }
@@ -89,7 +89,8 @@ public final class AttendanceQrDto {
     }
 
     /**
-     * result: CHECK_IN · NEED_CONFIRM_CHECK_OUT · CHECK_OUT · OUT_OF_RANGE · LOW_ACCURACY · NO_HOMES · NOT_ALLOWED.
+     * result: CHECK_IN · NEED_CONFIRM_CHECK_OUT · CHECK_OUT · OUT_OF_RANGE · LOW_ACCURACY · NO_HOMES · AT_CENTER ·
+     * NOT_ALLOWED. AT_CENTER는 센터 반경 안에서 눌렀을 때(QR로 안내).
      * 실패여도 가장 가까운 어르신(elderlyId·elderName·place)과 거리가 들어갈 수 있다.
      */
     public record HomeCheckResponse(String result, String time, Integer distanceM, int radiusM, Long elderlyId,
@@ -121,14 +122,10 @@ public final class AttendanceQrDto {
     public record AddressHit(String label, String address, double latitude, double longitude) {
     }
 
-    public record Person(String personId, String name, String position, boolean admin) {
+    /** 켜면 모든 직원·관리자가 어르신 댁 출퇴근을 쓴다(12/7 송영 담당 지정 없앰) */
+    public record HomeSettings(boolean homeCheckOn, int homeRadiusM, boolean homeRegisterOn) {
     }
 
-    public record HomeSettings(boolean homeCheckOn, int homeRadiusM, boolean homeRegisterOn, List<String> staff,
-                               List<Person> people) {
-    }
-
-    public record HomeSettingsInput(Boolean homeCheckOn, Integer homeRadiusM, Boolean homeRegisterOn,
-                                    List<String> staff) {
+    public record HomeSettingsInput(Boolean homeCheckOn, Integer homeRadiusM, Boolean homeRegisterOn) {
     }
 }

@@ -9,8 +9,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * 어르신 댁 위치 — 송영 담당이 댁 근처에서 출퇴근할 때 잰다.
- * source: ADDRESS(주소로 찾음) · MAP(관리자가 지도에서) · DRIVER(송영 담당이 댁 앞에서).
+ * 어르신 댁 위치 — 직원이 댁 근처에서 출퇴근할 때 잰다.
+ * source: ADDRESS(주소로 찾음) · MAP(관리자가 지도에서) · DRIVER(직원이 댁 앞에서).
  */
 @Entity
 @Table(name = "elder_home_location")

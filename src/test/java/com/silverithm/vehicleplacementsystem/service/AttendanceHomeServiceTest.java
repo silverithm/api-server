@@ -93,7 +93,6 @@ class AttendanceHomeServiceTest {
     @Autowired TeamDirectory teamDirectory;
     @Autowired UserRepository userRepository;
     @Autowired ElderRepository elderRepository;
-    @Autowired AttendanceTransportStaffRepository staffRepository;
     @Autowired ElderHomeLocationRepository homeRepository;
 
     WorkTaskAccess access = mock(WorkTaskAccess.class);
@@ -120,11 +119,9 @@ class AttendanceHomeServiceTest {
         young = elder("이영자", null, company);
         mal = elder("박말순", "경남 진주시 강남동 2", company);
         qr = new AttendanceQrService(siteRepository, scanLogRepository, attendanceRepository, memberRepository,
-                companyRepository, vacationRequestRepository, access, teamDirectory, userRepository, elderRepository,
-                staffRepository);
+                companyRepository, vacationRequestRepository, access, teamDirectory, userRepository, elderRepository);
         qr.useClock(Clock.fixed(MORNING, AttendanceQrService.SEOUL));
-        service = new AttendanceHomeService(qr, siteRepository, staffRepository, homeRepository, elderRepository,
-                memberRepository, kakao);
+        service = new AttendanceHomeService(qr, siteRepository, homeRepository, elderRepository, kakao);
         when(kakao.ready()).thenReturn(true);
         asBoss();
         qr.siteOf(company);
@@ -164,9 +161,9 @@ class AttendanceHomeServiceTest {
                 company, true));
     }
 
-    private void turnOn(String... staff) {
+    private void turnOn() {
         asBoss();
-        service.updateSettings(new HomeSettingsInput(true, 150, true, List.of(staff)));
+        service.updateSettings(new HomeSettingsInput(true, 150, true));
     }
 
     private HomeCheckResponse check(String mode, double lat, double lng, double accuracy) {
@@ -178,16 +175,13 @@ class AttendanceHomeServiceTest {
     }
 
     @Test
-    @DisplayName("기본은 꺼져 있다 — 송영 담당이어도 NOT_ALLOWED, 기록 없음")
+    @DisplayName("기본은 꺼져 있다 — NOT_ALLOWED, 기록 없음")
     void offByDefault() {
         asBoss();
         HomeSettings s = service.settings();
         assertThat(s.homeCheckOn()).isFalse();
         assertThat(s.homeRadiusM()).isEqualTo(150);
         assertThat(s.homeRegisterOn()).isTrue();
-        assertThat(s.people()).extracting("name").containsExactly("김원장", "박기사", "이간호");
-        assertThat(s.people().get(0).admin()).isTrue();
-        assertThat(s.people().get(0).position()).isEqualTo("시설장");
 
         asMember(driver);
         HomeCheckResponse r = check("AUTO", SOON_LAT, SOON_LNG, 10);
@@ -197,23 +191,51 @@ class AttendanceHomeServiceTest {
     }
 
     @Test
-    @DisplayName("송영 담당이 아니면 NOT_ALLOWED — 켜져 있어도")
-    void notStaff() {
-        turnOn(String.valueOf(driver.getId()));
+    @DisplayName("켜면 모든 직원이 쓴다 — 송영 담당 지정 없이(12/7)")
+    void openToEveryone() {
+        turnOn();
+        for (Member m : List.of(driver, nurse)) {
+            asMember(m);
+            MyRecords mine = qr.myRecords("2026-12");
+            assertThat(mine.ways().home()).isTrue();
+            assertThat(mine.ways().homeRadiusM()).isEqualTo(150);
+            assertThat(mine.ways().homeRegister()).isTrue();
+        }
         asMember(nurse);
-        assertThat(check("AUTO", SOON_LAT, SOON_LNG, 10).result()).isEqualTo("NOT_ALLOWED");
+        assertThat(check("AUTO", SOON_LAT, SOON_LNG, 10).result()).isEqualTo("CHECK_IN");
+        asBoss();
+        service.updateSettings(new HomeSettingsInput(false, null, null));
+        asMember(nurse);
         assertThat(qr.myRecords("2026-12").ways().home()).isFalse();
-        asMember(driver);
-        MyRecords mine = qr.myRecords("2026-12");
-        assertThat(mine.ways().home()).isTrue();
-        assertThat(mine.ways().homeRadiusM()).isEqualTo(150);
-        assertThat(mine.ways().homeRegister()).isTrue();
+    }
+
+    @Test
+    @DisplayName("센터 안에서 누르면 AT_CENTER — 기록 없음, 센터 자리는 댁으로 등록 못 함, 반경 안 댁이 있으면 그대로 출근")
+    void atCenter() {
+        turnOn();
+        asMember(nurse);
+        HomeCheckResponse r = check("AUTO", LAT + 0.0002, LNG, 10); // 센터에서 약 22m, 가장 가까운 댁은 약 1km
+        assertThat(r.result()).isEqualTo("AT_CENTER");
+        assertThat(r.canRegister()).isFalse();
+        assertThat(attendanceRepository.count()).isZero();
+        asBoss();
+        assertThat(qr.daily("2026-12-07").rejected()).isEmpty(); // 실패 목록에는 안 나온다
+        asMember(nurse);
+        assertThatThrownBy(() -> service.registerHere(mal.getId(), new HereInput(LAT, LNG, 8.0)))
+                .satisfies(t -> assertThat(status(t)).isEqualTo(HttpStatus.BAD_REQUEST.value()))
+                .hasMessageContaining("센터 안");
+        // 센터 바로 옆 어르신 댁(약 55m)이면 센터 반경 안이어도 그 댁 출근
+        homeRepository.save(new ElderHomeLocation(mal.getId(), company.getId())
+                .place(LAT + 0.0005, LNG, ElderHomeLocation.MAP, "김원장", LocalDateTime.now()));
+        HomeCheckResponse near = check("AUTO", LAT, LNG, 10);
+        assertThat(near.result()).isEqualTo("CHECK_IN");
+        assertThat(near.elderName()).isEqualTo("박말순");
     }
 
     @Test
     @DisplayName("가장 가까운 댁 150m 안이면 출근 — 방식 HOME, 어르신·거리가 남는다")
     void checkInNearHome() {
-        turnOn(String.valueOf(driver.getId()));
+        turnOn();
         asMember(driver);
         HomeCheckResponse r = check("AUTO", SOON_LAT + 0.0004, SOON_LNG, 12); // 약 44m
         assertThat(r.result()).isEqualTo("CHECK_IN");
@@ -241,7 +263,7 @@ class AttendanceHomeServiceTest {
     @Test
     @DisplayName("출근 뒤 AUTO는 되묻고, CHECK_OUT은 다른 댁에서 퇴근으로 남는다")
     void checkOutAtAnotherHome() {
-        turnOn(String.valueOf(driver.getId()));
+        turnOn();
         asMember(driver);
         check("AUTO", SOON_LAT, SOON_LNG, 10);
         qr.useClock(Clock.fixed(MORNING.plusSeconds(3600 * 9), AttendanceQrService.SEOUL));
@@ -261,7 +283,7 @@ class AttendanceHomeServiceTest {
     @Test
     @DisplayName("반경 밖이면 OUT_OF_RANGE — 가장 가까운 분과 거리, 기록 없이 시도만")
     void outOfRange() {
-        turnOn(String.valueOf(driver.getId()));
+        turnOn();
         asMember(driver);
         HomeCheckResponse r = check("AUTO", SOON_LAT - 0.003, SOON_LNG, 10); // 김순자 댁 남쪽 약 333m
         assertThat(r.result()).isEqualTo("OUT_OF_RANGE");
@@ -288,13 +310,13 @@ class AttendanceHomeServiceTest {
     @Test
     @DisplayName("반경 경계 — 150m는 통과, 넘으면 거절. 반경을 바꾸면 따른다")
     void radiusBoundary() {
-        turnOn(String.valueOf(driver.getId()));
+        turnOn();
         asMember(driver);
         assertThat(check("AUTO", SOON_LAT - 0.00134, SOON_LNG, 10).result()).isEqualTo("CHECK_IN"); // 약 149m
         qr.useClock(Clock.fixed(MORNING.plusSeconds(86400), AttendanceQrService.SEOUL));
         assertThat(check("AUTO", SOON_LAT - 0.0014, SOON_LNG, 10).result()).isEqualTo("OUT_OF_RANGE"); // 약 156m
         asBoss();
-        service.updateSettings(new HomeSettingsInput(null, 200, null, null));
+        service.updateSettings(new HomeSettingsInput(null, 200, null));
         asMember(driver);
         assertThat(check("AUTO", SOON_LAT - 0.0014, SOON_LNG, 10).result()).isEqualTo("CHECK_IN");
     }
@@ -302,7 +324,7 @@ class AttendanceHomeServiceTest {
     @Test
     @DisplayName("정확도 150m 초과는 LOW_ACCURACY, 위치 있는 댁이 없으면 NO_HOMES")
     void lowAccuracyAndNoHomes() {
-        turnOn(String.valueOf(driver.getId()));
+        turnOn();
         asMember(driver);
         assertThat(check("AUTO", SOON_LAT, SOON_LNG, 151).result()).isEqualTo("LOW_ACCURACY");
         homeRepository.deleteAll();
@@ -313,9 +335,9 @@ class AttendanceHomeServiceTest {
     }
 
     @Test
-    @DisplayName("관리자 계정도 송영 담당이 될 수 있다")
-    void adminAsStaff() {
-        turnOn("admin_" + boss.getId());
+    @DisplayName("관리자 계정도 어르신 댁에서 출퇴근한다")
+    void adminAtHome() {
+        turnOn();
         asBoss();
         assertThat(qr.myRecords("2026-12").ways().home()).isTrue();
         HomeCheckResponse r = check("AUTO", SOON_LAT, SOON_LNG, 10);
@@ -326,38 +348,33 @@ class AttendanceHomeServiceTest {
         Daily d = qr.daily("2026-12-07");
         DailyRow bossRow = d.rows().get(0);
         assertThat(bossRow.admin()).isTrue();
-        assertThat(bossRow.transportStaff()).isTrue();
         assertThat(bossRow.checkInPlace()).isEqualTo("김순자 어르신 댁");
         assertThat(bossRow.checkInElderName()).isEqualTo("김순자");
-        assertThat(d.rows()).filteredOn(x -> !x.admin()).allMatch(x -> !x.transportStaff());
     }
 
     @Test
-    @DisplayName("설정 — 반경은 100·150·200·300만, 같은 기관 사람만 송영 담당")
+    @DisplayName("설정 — 반경은 100·150·200·300만, 안 보낸 값은 그대로, 관리자만")
     void settingsValidation() {
         asBoss();
-        assertThatThrownBy(() -> service.updateSettings(new HomeSettingsInput(true, 120, true, List.of())))
+        assertThatThrownBy(() -> service.updateSettings(new HomeSettingsInput(true, 120, true)))
                 .isInstanceOf(CustomException.class);
-        Member stranger = member("남", "운전원", other);
-        assertThatThrownBy(() -> service.updateSettings(new HomeSettingsInput(true, 150, true,
-                List.of(String.valueOf(stranger.getId()))))).isInstanceOf(CustomException.class);
-        HomeSettings s = service.updateSettings(new HomeSettingsInput(true, 300, false,
-                List.of(String.valueOf(driver.getId()), String.valueOf(driver.getId()))));
+        HomeSettings s = service.updateSettings(new HomeSettingsInput(true, 300, false));
+        assertThat(s.homeCheckOn()).isTrue();
         assertThat(s.homeRadiusM()).isEqualTo(300);
         assertThat(s.homeRegisterOn()).isFalse();
-        assertThat(s.staff()).containsExactly(String.valueOf(driver.getId()));
-        // staff를 안 보내면 목록은 그대로
-        assertThat(service.updateSettings(new HomeSettingsInput(false, null, null, null)).staff())
-                .containsExactly(String.valueOf(driver.getId()));
+        HomeSettings kept = service.updateSettings(new HomeSettingsInput(false, null, null));
+        assertThat(kept.homeCheckOn()).isFalse();
+        assertThat(kept.homeRadiusM()).isEqualTo(300);
+        assertThat(kept.homeRegisterOn()).isFalse();
         asMember(driver);
         assertThatThrownBy(() -> service.settings()).isInstanceOf(CustomException.class);
         assertThatThrownBy(() -> service.homes()).isInstanceOf(CustomException.class);
     }
 
     @Test
-    @DisplayName("송영 담당이 댁 앞에서 등록 — 위치 없는 분만, 정확도 50m 이하만, 한 번만")
+    @DisplayName("직원이 댁 앞에서 등록 — 위치 없는 분만, 정확도 50m 이하만, 한 번만")
     void registerHere() {
-        turnOn(String.valueOf(driver.getId()));
+        turnOn();
         asMember(driver);
         assertThat(service.unregistered()).extracting("name").containsExactly("박말순");
         assertThatThrownBy(() -> service.registerHere(mal.getId(), new HereInput(35.19, 128.09, 60.0)))
@@ -373,15 +390,15 @@ class AttendanceHomeServiceTest {
         // 등록 뒤 바로 그 댁에서 출근이 된다
         assertThat(check("AUTO", 35.19, 128.09, 8).elderName()).isEqualTo("박말순");
 
-        // 송영 담당이 아니거나, 등록이 꺼져 있으면 못 한다
+        // 다른 직원도 볼 수 있다(지정 없음), 등록이 꺼져 있으면 못 한다
         asMember(nurse);
-        assertThatThrownBy(() -> service.unregistered()).isInstanceOf(CustomException.class);
+        assertThat(service.unregistered()).isEmpty();
         asBoss();
-        service.updateSettings(new HomeSettingsInput(true, 150, false, null));
+        service.updateSettings(new HomeSettingsInput(true, 150, false));
         asMember(driver);
         assertThatThrownBy(() -> service.unregistered()).isInstanceOf(CustomException.class);
         // 다른 기관 어르신은 못 건드린다
-        turnOn(String.valueOf(driver.getId()));
+        turnOn();
         Elderly foreign = elder("남어르신", null, other);
         asMember(driver);
         assertThatThrownBy(() -> service.registerHere(foreign.getId(), new HereInput(35.19, 128.09, 8.0)))
@@ -475,7 +492,7 @@ class AttendanceHomeServiceTest {
     @DisplayName("JSON 필드 이름이 약속과 같다")
     void jsonFieldNames() throws Exception {
         ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
-        turnOn(String.valueOf(driver.getId()));
+        turnOn();
         asMember(driver);
         var r = mapper.readTree(mapper.writeValueAsString(check("AUTO", SOON_LAT, SOON_LNG, 10)));
         assertThat(r.fieldNames()).toIterable().containsExactlyInAnyOrder("result", "time", "distanceM", "radiusM",
@@ -483,9 +500,7 @@ class AttendanceHomeServiceTest {
         asBoss();
         var settings = mapper.readTree(mapper.writeValueAsString(service.settings()));
         assertThat(settings.fieldNames()).toIterable().containsExactlyInAnyOrder("homeCheckOn", "homeRadiusM",
-                "homeRegisterOn", "staff", "people");
-        assertThat(settings.get("people").get(0).fieldNames()).toIterable()
-                .containsExactlyInAnyOrder("personId", "name", "position", "admin");
+                "homeRegisterOn");
         var homes = mapper.readTree(mapper.writeValueAsString(service.homes()));
         assertThat(homes.fieldNames()).toIterable().containsExactlyInAnyOrder("radiusM", "total", "located", "rows");
         assertThat(homes.get("rows").get(0).fieldNames()).toIterable().containsExactlyInAnyOrder("elderlyId", "name",

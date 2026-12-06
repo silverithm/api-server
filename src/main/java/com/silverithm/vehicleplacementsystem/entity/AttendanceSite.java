@@ -53,14 +53,14 @@ public class AttendanceSite {
     @Column(name = "updated_by_name", length = 50)
     private String updatedByName;
 
-    /** 어르신 댁 근처 출퇴근(송영 담당) */
+    /** 어르신 댁 근처 출퇴근 — 켜면 모든 직원·관리자 */
     @Column(name = "home_check_on", nullable = false)
     private boolean homeCheckOn = false;
 
     @Column(name = "home_radius_m", nullable = false)
     private int homeRadiusM = DEFAULT_HOME_RADIUS_M;
 
-    /** 송영 담당이 위치 없는 어르신 댁을 댁 앞에서 등록할 수 있다 */
+    /** 직원이 위치 없는 어르신 댁을 댁 앞에서 등록할 수 있다 */
     @Column(name = "home_register_on", nullable = false)
     private boolean homeRegisterOn = true;
 

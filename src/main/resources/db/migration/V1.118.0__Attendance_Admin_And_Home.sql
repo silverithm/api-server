@@ -1,6 +1,6 @@
 -- 관리자 출퇴근 + 어르신 댁 출퇴근 (2026-12-06 숲속 요청)
 --  1) 관리자 계정(app_user)도 출퇴근을 남긴다 — employee_attendance 한 행은 직원 또는 관리자 중 하나
---  2) 송영 담당이 어르신 댁 근처에서 출퇴근한다 — 어르신 댁 위치, 송영 담당 목록, 기관 설정
+--  2) 직원이 어르신 댁 근처에서 출퇴근한다 — 어르신 댁 위치, 기관 설정(켜면 모든 직원)
 
 ALTER TABLE employee_attendance
     MODIFY COLUMN member_id BIGINT NULL,
@@ -23,18 +23,7 @@ ALTER TABLE attendance_scan_log
 ALTER TABLE attendance_site
     ADD COLUMN home_check_on    TINYINT(1) NOT NULL DEFAULT 0   COMMENT '어르신 댁 근처 출퇴근 켜기',
     ADD COLUMN home_radius_m    INT        NOT NULL DEFAULT 150 COMMENT '100 | 150 | 200 | 300',
-    ADD COLUMN home_register_on TINYINT(1) NOT NULL DEFAULT 1   COMMENT '송영 담당이 댁 앞에서 위치를 등록할 수 있다';
-
-CREATE TABLE attendance_transport_staff (
-    id          BIGINT      NOT NULL AUTO_INCREMENT,
-    company_id  BIGINT      NOT NULL,
-    person_key  VARCHAR(20) NOT NULL COMMENT '직원 "12" / 관리자 "admin_3" — 채팅 식별자와 같은 꼴',
-    created_at  DATETIME(6) NOT NULL,
-    PRIMARY KEY (id),
-    UNIQUE KEY uk_attendance_transport_staff (company_id, person_key),
-    CONSTRAINT fk_attendance_transport_staff_company FOREIGN KEY (company_id)
-        REFERENCES company (id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ADD COLUMN home_register_on TINYINT(1) NOT NULL DEFAULT 1   COMMENT '직원이 댁 앞에서 위치를 등록할 수 있다';
 
 CREATE TABLE elder_home_location (
     elderly_id   BIGINT      NOT NULL,
