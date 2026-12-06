@@ -2,6 +2,7 @@ package com.silverithm.vehicleplacementsystem.controller;
 
 import com.silverithm.vehicleplacementsystem.dto.*;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto;
+import com.silverithm.vehicleplacementsystem.service.AttendanceHomeService;
 import com.silverithm.vehicleplacementsystem.service.AttendanceQrService;
 import com.silverithm.vehicleplacementsystem.service.AttendanceService;
 import lombok.RequiredArgsConstructor;
@@ -20,6 +21,7 @@ public class AttendanceController {
 
     private final AttendanceService attendanceService;
     private final AttendanceQrService attendanceQrService;
+    private final AttendanceHomeService attendanceHomeService;
 
     // ==================== QR 출퇴근 (기관은 토큰에서 정한다) ====================
 
@@ -61,6 +63,63 @@ public class AttendanceController {
     @PutMapping("/records")
     public ResponseEntity<AttendanceQrDto.RecordView> saveRecord(@RequestBody AttendanceQrDto.RecordInput input) {
         return ResponseEntity.ok(attendanceQrService.saveRecord(input));
+    }
+
+    // ==================== 어르신 댁 출퇴근 (송영 담당, 2026-12-06) ====================
+
+    @PostMapping("/home-check")
+    public ResponseEntity<AttendanceQrDto.HomeCheckResponse> homeCheck(
+            @RequestBody AttendanceQrDto.HomeCheckRequest request) {
+        return ResponseEntity.ok(attendanceHomeService.homeCheck(request));
+    }
+
+    @GetMapping("/homes/unregistered")
+    public ResponseEntity<List<AttendanceQrDto.ElderRef>> unregisteredHomes() {
+        return ResponseEntity.ok(attendanceHomeService.unregistered());
+    }
+
+    @PostMapping("/homes/{elderlyId}/here")
+    public ResponseEntity<AttendanceQrDto.HomeRow> registerHomeHere(@PathVariable Long elderlyId,
+                                                                    @RequestBody AttendanceQrDto.HereInput input) {
+        return ResponseEntity.ok(attendanceHomeService.registerHere(elderlyId, input));
+    }
+
+    @GetMapping("/homes")
+    public ResponseEntity<AttendanceQrDto.Homes> homes() {
+        return ResponseEntity.ok(attendanceHomeService.homes());
+    }
+
+    @PutMapping("/homes/{elderlyId}")
+    public ResponseEntity<AttendanceQrDto.HomeRow> placeHome(@PathVariable Long elderlyId,
+                                                             @RequestBody AttendanceQrDto.HomeInput input) {
+        return ResponseEntity.ok(attendanceHomeService.placeHome(elderlyId, input));
+    }
+
+    @DeleteMapping("/homes/{elderlyId}")
+    public ResponseEntity<Void> clearHome(@PathVariable Long elderlyId) {
+        attendanceHomeService.clearHome(elderlyId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/homes/geocode")
+    public ResponseEntity<AttendanceQrDto.GeocodeAll> geocodeHomes() {
+        return ResponseEntity.ok(attendanceHomeService.geocodeAll());
+    }
+
+    @GetMapping("/address-search")
+    public ResponseEntity<List<AttendanceQrDto.AddressHit>> addressSearch(@RequestParam(required = false) String q) {
+        return ResponseEntity.ok(attendanceHomeService.addressSearch(q));
+    }
+
+    @GetMapping("/home-settings")
+    public ResponseEntity<AttendanceQrDto.HomeSettings> homeSettings() {
+        return ResponseEntity.ok(attendanceHomeService.settings());
+    }
+
+    @PutMapping("/home-settings")
+    public ResponseEntity<AttendanceQrDto.HomeSettings> updateHomeSettings(
+            @RequestBody AttendanceQrDto.HomeSettingsInput input) {
+        return ResponseEntity.ok(attendanceHomeService.updateSettings(input));
     }
 
     // ==================== 직원 출석 ====================

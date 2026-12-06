@@ -15,7 +15,8 @@ import java.time.LocalTime;
 
 @Entity
 @Table(name = "employee_attendance",
-        uniqueConstraints = @UniqueConstraint(columnNames = {"member_id", "date"}))
+        uniqueConstraints = {@UniqueConstraint(columnNames = {"member_id", "date"}),
+                @UniqueConstraint(name = "uk_emp_att_admin_date", columnNames = {"admin_user_id", "date"})})
 @Getter
 @NoArgsConstructor
 @EntityListeners(AuditingEntityListener.class)
@@ -25,9 +26,14 @@ public class EmployeeAttendance {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    /** 직원이 찍은 행. 관리자 계정이 찍은 행이면 null이고 {@link #adminUserId}가 찬다 */
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "member_id", nullable = false)
+    @JoinColumn(name = "member_id")
     private Member member;
+
+    /** 관리자 계정(app_user)이 찍은 행 — member와 둘 중 하나만 */
+    @Column(name = "admin_user_id")
+    private Long adminUserId;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "company_id", nullable = false)
@@ -48,7 +54,7 @@ public class EmployeeAttendance {
     @Column(length = 500)
     private String note;
 
-    /** QR | MANUAL — 어떻게 찍혔는가 */
+    /** QR | HOME(어르신 댁) | MANUAL — 어떻게 찍혔는가. 실험실 송영 출퇴근은 T_* */
     @Column(name = "check_in_method", length = 10)
     private String checkInMethod;
 
@@ -62,6 +68,13 @@ public class EmployeeAttendance {
     @Column(name = "check_out_distance_m")
     private Integer checkOutDistanceM;
 
+    /** HOME으로 찍은 어르신 댁 */
+    @Column(name = "check_in_elderly_id")
+    private Long checkInElderlyId;
+
+    @Column(name = "check_out_elderly_id")
+    private Long checkOutElderlyId;
+
     @CreatedDate
     private LocalDateTime createdAt;
 
@@ -73,6 +86,16 @@ public class EmployeeAttendance {
         this.company = company;
         this.date = date;
         this.status = status;
+    }
+
+    /** 관리자 계정의 하루 */
+    public static EmployeeAttendance ofAdmin(Long adminUserId, Company company, LocalDate date) {
+        EmployeeAttendance a = new EmployeeAttendance();
+        a.adminUserId = adminUserId;
+        a.company = company;
+        a.date = date;
+        a.status = AttendanceStatus.PRESENT;
+        return a;
     }
 
     public void updateStatus(AttendanceStatus status) {
@@ -92,17 +115,27 @@ public class EmployeeAttendance {
     }
 
     public void recordCheckIn(LocalTime time, String method, Integer distanceM) {
+        recordCheckIn(time, method, distanceM, null);
+    }
+
+    public void recordCheckIn(LocalTime time, String method, Integer distanceM, Long elderlyId) {
         this.checkInTime = time;
         this.checkInMethod = method;
         this.checkInDistanceM = distanceM;
+        this.checkInElderlyId = elderlyId;
         if (this.status == null || this.status == AttendanceStatus.ABSENT) {
             this.status = AttendanceStatus.PRESENT;
         }
     }
 
     public void recordCheckOut(LocalTime time, String method, Integer distanceM) {
+        recordCheckOut(time, method, distanceM, null);
+    }
+
+    public void recordCheckOut(LocalTime time, String method, Integer distanceM, Long elderlyId) {
         this.checkOutTime = time;
         this.checkOutMethod = method;
         this.checkOutDistanceM = distanceM;
+        this.checkOutElderlyId = elderlyId;
     }
 }

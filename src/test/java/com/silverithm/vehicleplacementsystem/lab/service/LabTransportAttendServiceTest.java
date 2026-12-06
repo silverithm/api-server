@@ -102,7 +102,8 @@ class LabTransportAttendServiceTest {
 
         AttendanceQrService qr = new AttendanceQrService(siteRepository, scanLogRepository, attendanceRepository,
                 memberRepository, companyRepository, vacationRequestRepository, mock(WorkTaskAccess.class),
-                mock(TeamDirectory.class));
+                mock(TeamDirectory.class), mock(com.silverithm.vehicleplacementsystem.repository.UserRepository.class),
+                elderRepository, mock(com.silverithm.vehicleplacementsystem.repository.AttendanceTransportStaffRepository.class));
         support = new LabTransportAttendSupport(settingsRepository, points, stops, vehicles, companyRepository,
                 memberRepository, qr);
         support.useClock(Clock.fixed(NINE, AttendanceQrService.SEOUL));

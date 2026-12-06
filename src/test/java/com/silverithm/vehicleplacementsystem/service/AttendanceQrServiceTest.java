@@ -12,9 +12,11 @@ import com.silverithm.vehicleplacementsystem.config.PiiEncryptionConfig;
 import com.silverithm.vehicleplacementsystem.config.querydsl.QuerydslConfiguration;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.*;
 import com.silverithm.vehicleplacementsystem.dto.Location;
+import com.silverithm.vehicleplacementsystem.entity.AppUser;
 import com.silverithm.vehicleplacementsystem.entity.Company;
 import com.silverithm.vehicleplacementsystem.entity.EncryptedPiiConverter;
 import com.silverithm.vehicleplacementsystem.entity.Member;
+import com.silverithm.vehicleplacementsystem.entity.UserRole;
 import com.silverithm.vehicleplacementsystem.entity.VacationRequest;
 import com.silverithm.vehicleplacementsystem.exception.CustomException;
 import com.silverithm.vehicleplacementsystem.repository.*;
@@ -72,6 +74,9 @@ class AttendanceQrServiceTest {
     @Autowired CompanyTeamRepository teamRepository;
     @Autowired CompanyTeamMemberRepository teamMemberRepository;
     @Autowired CompanyTeamSeedRepository teamSeedRepository;
+    @Autowired UserRepository userRepository;
+    @Autowired ElderRepository elderRepository;
+    @Autowired AttendanceTransportStaffRepository staffRepository;
 
     WorkTaskAccess access = mock(WorkTaskAccess.class);
     AttendanceQrService service;
@@ -88,7 +93,8 @@ class AttendanceQrServiceTest {
         kim = member("김요양", "요양보호사", company);
         member("이간호", "간호사", company);
         service = new AttendanceQrService(siteRepository, scanLogRepository, attendanceRepository, memberRepository,
-                companyRepository, vacationRequestRepository, access, teamDirectory);
+                companyRepository, vacationRequestRepository, access, teamDirectory, userRepository, elderRepository,
+                staffRepository);
         at(NINE);
         asMember(kim);
         token = service.siteOf(company).getQrToken(); // 기관 좌표로 장소가 만들어진다
@@ -114,6 +120,19 @@ class AttendanceQrServiceTest {
 
     private void asAdmin(Company c) {
         when(access.requireCaller()).thenReturn(new WorkTaskAccess.Caller("admin_1", "원장", c, true));
+    }
+
+    /** 실제 관리자 계정(app_user) — 채팅 식별자 "admin_{id}" */
+    private AppUser adminUser(String name, String position, Company c) {
+        AppUser u = new AppUser(name, name + c.getId() + "@a.test", "pw", UserRole.ROLE_ADMIN, null, c,
+                "ck-" + name + c.getId());
+        ReflectionTestUtils.setField(u, "position", position);
+        return userRepository.save(u);
+    }
+
+    private void asAdminUser(AppUser u) {
+        when(access.requireCaller()).thenReturn(new WorkTaskAccess.Caller("admin_" + u.getId(), u.getUsername(),
+                u.getCompany(), true));
     }
 
     private QrCheckResponse scan(String mode, double lat, double lng, double accuracy) {
@@ -246,10 +265,13 @@ class AttendanceQrServiceTest {
     }
 
     @Test
-    @DisplayName("관리자 계정은 출퇴근을 찍을 수 없고, 직원은 관리자 API를 못 쓴다")
+    @DisplayName("계정이 없는 관리자 식별자는 찍을 수 없고, 직원은 관리자 API를 못 쓴다")
     void roles() {
-        asAdmin(company);
+        asAdmin(company); // admin_1 — app_user에 없는 계정
         assertThatThrownBy(() -> scan("AUTO", LAT, LNG, 10)).isInstanceOf(CustomException.class);
+        AppUser foreign = adminUser("남원장", "시설장", other);
+        asAdminUser(foreign); // 다른 기관 관리자가 우리 QR을 찍으면 BAD_QR(우리 기관 QR이 아니다)
+        assertThat(scan("AUTO", LAT, LNG, 10).result()).isEqualTo("BAD_QR");
         asMember(kim);
         assertThatThrownBy(() -> service.getSite()).isInstanceOf(CustomException.class);
         assertThatThrownBy(() -> service.daily("2026-11-30")).isInstanceOf(CustomException.class);
@@ -306,7 +328,7 @@ class AttendanceQrServiceTest {
     @DisplayName("관리자가 고치면 MANUAL, 월간에 반영된다")
     void manualAndMonthly() {
         asAdmin(company);
-        RecordView saved = service.saveRecord(new RecordInput(kim.getId(), "2026-11-12", "08:55", "18:10", "병원 다녀옴"));
+        RecordView saved = service.saveRecord(new RecordInput(kim.getId(), "2026-11-12", "08:55", "18:10", "병원 다녀옴", null));
         assertThat(saved.checkInMethod()).isEqualTo("MANUAL");
         assertThat(saved.checkOutTime()).isEqualTo("18:10");
         assertThat(saved.note()).isEqualTo("병원 다녀옴");
@@ -315,12 +337,12 @@ class AttendanceQrServiceTest {
         assertThat(mm.workedDays()).isEqualTo(1);
         assertThat(mm.days().get("2026-11-12").in()).isEqualTo("08:55");
         // 비우면 지워진다
-        RecordView cleared = service.saveRecord(new RecordInput(kim.getId(), "2026-11-12", null, null, null));
+        RecordView cleared = service.saveRecord(new RecordInput(kim.getId(), "2026-11-12", null, null, null, null));
         assertThat(cleared.checkInTime()).isNull();
         assertThat(cleared.checkInMethod()).isNull();
         // 다른 기관 직원은 못 고친다
         Member stranger = member("남", "사무원", other);
-        assertThatThrownBy(() -> service.saveRecord(new RecordInput(stranger.getId(), "2026-11-12", "09:00", null, null)))
+        assertThatThrownBy(() -> service.saveRecord(new RecordInput(stranger.getId(), "2026-11-12", "09:00", null, null, null)))
                 .isInstanceOf(CustomException.class);
     }
 
@@ -342,14 +364,95 @@ class AttendanceQrServiceTest {
                 .containsExactlyInAnyOrder("total", "checkedIn", "checkedOut", "notYet", "onVacation");
         assertThat(daily.get("rows").get(0).fieldNames()).toIterable().containsExactlyInAnyOrder(
                 "memberId", "name", "position", "team", "teams", "checkInTime", "checkInMethod", "checkInDistanceM",
-                "checkOutTime", "checkOutMethod", "checkOutDistanceM", "vacation", "note");
+                "checkOutTime", "checkOutMethod", "checkOutDistanceM", "vacation", "note",
+                "personId", "admin", "transportStaff", "checkInPlace", "checkOutPlace", "checkInElderName",
+                "checkOutElderName");
         var monthly = mapper.readTree(mapper.writeValueAsString(service.monthly("2026-11")));
         assertThat(monthly.get("members").get(0).fieldNames()).toIterable()
-                .containsExactlyInAnyOrder("memberId", "name", "position", "workedDays", "days");
+                .containsExactlyInAnyOrder("memberId", "name", "position", "workedDays", "days", "personId", "admin");
         asMember(kim);
         var me = mapper.readTree(mapper.writeValueAsString(service.myRecords("2026-11")));
-        assertThat(me.fieldNames()).toIterable().containsExactlyInAnyOrder("today", "records");
+        assertThat(me.fieldNames()).toIterable().containsExactlyInAnyOrder("today", "records", "ways", "admin");
+        assertThat(me.get("ways").fieldNames()).toIterable()
+                .containsExactlyInAnyOrder("qr", "home", "homeRadiusM", "homeRegister");
         assertThat(me.get("records").get(0).fieldNames()).toIterable().containsExactlyInAnyOrder(
-                "date", "checkInTime", "checkOutTime", "checkInMethod", "checkOutMethod");
+                "date", "checkInTime", "checkOutTime", "checkInMethod", "checkOutMethod", "checkInPlace",
+                "checkOutPlace", "checkInElderName", "checkOutElderName");
+        assertThat(me.get("today").fieldNames()).toIterable().containsExactlyInAnyOrder(
+                "date", "checkInTime", "checkOutTime", "checkInMethod", "checkOutMethod", "checkInPlace",
+                "checkOutPlace", "checkInElderName", "checkOutElderName");
+    }
+
+    @Test
+    @DisplayName("관리자 계정도 QR로 출퇴근 — admin_user_id 행, 내 기록·오늘 현황·월별에 관리자 줄")
+    void adminChecksIn() {
+        AppUser boss = adminUser("김원장", "시설장", company);
+        asAdminUser(boss);
+        QrCheckResponse r = scan("AUTO", LAT, LNG, 10);
+        assertThat(r.result()).isEqualTo("CHECK_IN");
+        var row = attendanceRepository.findByAdminUserIdAndDate(boss.getId(), LocalDate.of(2026, 11, 30)).orElseThrow();
+        assertThat(row.getMember()).isNull();
+        assertThat(row.getCheckInMethod()).isEqualTo("QR");
+        assertThat(scan("AUTO", LAT, LNG, 10).result()).isEqualTo("NEED_CONFIRM_CHECK_OUT");
+
+        MyRecords mine = service.myRecords("2026-11");
+        assertThat(mine.admin()).isTrue();
+        assertThat(mine.today().checkInTime()).isEqualTo("09:03");
+        assertThat(mine.records()).hasSize(1);
+        assertThat(mine.ways().qr()).isTrue();
+        assertThat(mine.ways().home()).isFalse();
+
+        asMember(kim);
+        scan("AUTO", LAT, LNG, 10);
+        asAdmin(company);
+        Daily d = service.daily("2026-11-30");
+        assertThat(d.counts().total()).isEqualTo(3);
+        assertThat(d.counts().checkedIn()).isEqualTo(2);
+        DailyRow first = d.rows().get(0);
+        assertThat(first.admin()).isTrue();
+        assertThat(first.personId()).isEqualTo("admin_" + boss.getId());
+        assertThat(first.memberId()).isNull();
+        assertThat(first.name()).isEqualTo("김원장");
+        assertThat(first.position()).isEqualTo("시설장");
+        assertThat(first.checkInTime()).isEqualTo("09:03");
+        assertThat(d.rows().stream().filter(x -> x.name().equals("김요양")).findFirst().orElseThrow().personId())
+                .isEqualTo(String.valueOf(kim.getId()));
+
+        Monthly m = service.monthly("2026-11");
+        MonthMember bossMonth = m.members().get(0);
+        assertThat(bossMonth.admin()).isTrue();
+        assertThat(bossMonth.workedDays()).isEqualTo(1);
+
+        // 관리자 줄도 손으로 고친다(personId)
+        RecordView fixed = service.saveRecord(new RecordInput(null, "2026-11-30", "08:50", null, "출장", "admin_" + boss.getId()));
+        assertThat(fixed.personId()).isEqualTo("admin_" + boss.getId());
+        assertThat(fixed.memberId()).isNull();
+        assertThat(fixed.checkInTime()).isEqualTo("08:50");
+        assertThat(fixed.checkInMethod()).isEqualTo("MANUAL");
+        // 다른 기관 관리자는 못 고친다
+        AppUser foreign = adminUser("남원장", "시설장", other);
+        assertThatThrownBy(() -> service.saveRecord(new RecordInput(null, "2026-11-30", "09:00", null, null,
+                "admin_" + foreign.getId()))).isInstanceOf(CustomException.class);
+        // 지운 관리자 계정은 오늘 현황에서 빠진다
+        boss.softDelete();
+        userRepository.save(boss);
+        assertThat(service.daily("2026-11-30").rows()).noneMatch(DailyRowLike::isAdmin);
+    }
+
+    @Test
+    @DisplayName("메모만 고치면 QR 방식이 '직접 입력'으로 바뀌지 않는다")
+    void noteOnlyKeepsMethod() {
+        scan("AUTO", LAT, LNG, 10);
+        asAdmin(company);
+        RecordView saved = service.saveRecord(new RecordInput(kim.getId(), "2026-11-30", "09:03", null, "늦게 옴", null));
+        assertThat(saved.checkInMethod()).isEqualTo("QR");
+        assertThat(saved.note()).isEqualTo("늦게 옴");
+    }
+
+    /** 람다에서 관리자 줄을 고르는 작은 도우미 */
+    private interface DailyRowLike {
+        static boolean isAdmin(DailyRow r) {
+            return r.admin();
+        }
     }
 }

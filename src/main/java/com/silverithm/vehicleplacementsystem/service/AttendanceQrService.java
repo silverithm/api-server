@@ -1,9 +1,11 @@
 package com.silverithm.vehicleplacementsystem.service;
 
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.*;
+import com.silverithm.vehicleplacementsystem.entity.AppUser;
 import com.silverithm.vehicleplacementsystem.entity.AttendanceScanLog;
 import com.silverithm.vehicleplacementsystem.entity.AttendanceSite;
 import com.silverithm.vehicleplacementsystem.entity.Company;
+import com.silverithm.vehicleplacementsystem.entity.Elderly;
 import com.silverithm.vehicleplacementsystem.entity.EmployeeAttendance;
 import com.silverithm.vehicleplacementsystem.entity.AttendanceStatus;
 import com.silverithm.vehicleplacementsystem.entity.Member;
@@ -11,9 +13,12 @@ import com.silverithm.vehicleplacementsystem.entity.VacationRequest;
 import com.silverithm.vehicleplacementsystem.exception.CustomException;
 import com.silverithm.vehicleplacementsystem.repository.AttendanceScanLogRepository;
 import com.silverithm.vehicleplacementsystem.repository.AttendanceSiteRepository;
+import com.silverithm.vehicleplacementsystem.repository.AttendanceTransportStaffRepository;
 import com.silverithm.vehicleplacementsystem.repository.CompanyRepository;
+import com.silverithm.vehicleplacementsystem.repository.ElderRepository;
 import com.silverithm.vehicleplacementsystem.repository.EmployeeAttendanceRepository;
 import com.silverithm.vehicleplacementsystem.repository.MemberRepository;
+import com.silverithm.vehicleplacementsystem.repository.UserRepository;
 import com.silverithm.vehicleplacementsystem.repository.VacationRequestRepository;
 import com.silverithm.vehicleplacementsystem.util.GeoDistance;
 import com.silverithm.vehicleplacementsystem.util.QrSvg;
@@ -29,18 +34,25 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * QR 출퇴근 — 센터 위치·QR 토큰 관리, 직원이 찍은 QR 판정, 관리자 현황.
+ * QR 출퇴근 — 센터 위치·QR 토큰 관리, 직원·관리자가 찍은 QR 판정, 관리자 현황.
  * 기관은 늘 토큰에서 정한다(요청 값을 믿지 않는다). 시각은 Asia/Seoul.
+ *
+ * <p>찍는 사람은 직원(members) 또는 관리자 계정(app_user, 채팅 식별자 "admin_3")이다(2026-12-06 숲속 요청).
+ * 관리자 줄은 employee_attendance.admin_user_id로 남는다. 어르신 댁 출퇴근은 {@link AttendanceHomeService}가
+ * 이 서비스의 {@link #record}로 같은 행에 쓴다.
  */
 @Service
 public class AttendanceQrService {
@@ -60,7 +72,29 @@ public class AttendanceQrService {
     private final VacationRequestRepository vacationRequestRepository;
     private final WorkTaskAccess access;
     private final TeamDirectory teamDirectory;
+    private final UserRepository userRepository;
+    private final ElderRepository elderRepository;
+    private final AttendanceTransportStaffRepository staffRepository;
     private Clock clock = Clock.system(SEOUL);
+
+    /**
+     * 출퇴근을 찍는 사람 — 직원이면 member, 관리자 계정이면 adminUserId가 찬다.
+     * key는 채팅 식별자와 같은 꼴(직원 "12" / 관리자 "admin_3").
+     */
+    public record Person(Company company, Member member, Long adminUserId, String name, String key,
+                         String position) {
+        public boolean admin() {
+            return adminUserId != null;
+        }
+
+        public Long memberId() {
+            return member == null ? null : member.getId();
+        }
+    }
+
+    /** 기록 한 번의 결과 — result는 CHECK_IN · NEED_CONFIRM_CHECK_OUT · CHECK_OUT */
+    public record Recorded(String result, EmployeeAttendance row) {
+    }
 
     public AttendanceQrService(AttendanceSiteRepository siteRepository,
                                AttendanceScanLogRepository scanLogRepository,
@@ -69,7 +103,10 @@ public class AttendanceQrService {
                                CompanyRepository companyRepository,
                                VacationRequestRepository vacationRequestRepository,
                                WorkTaskAccess access,
-                               TeamDirectory teamDirectory) {
+                               TeamDirectory teamDirectory,
+                               UserRepository userRepository,
+                               ElderRepository elderRepository,
+                               AttendanceTransportStaffRepository staffRepository) {
         this.siteRepository = siteRepository;
         this.scanLogRepository = scanLogRepository;
         this.attendanceRepository = attendanceRepository;
@@ -78,11 +115,18 @@ public class AttendanceQrService {
         this.vacationRequestRepository = vacationRequestRepository;
         this.access = access;
         this.teamDirectory = teamDirectory;
+        this.userRepository = userRepository;
+        this.elderRepository = elderRepository;
+        this.staffRepository = staffRepository;
     }
 
     /** 테스트에서 시각을 고정한다 */
     void useClock(Clock clock) {
         this.clock = clock;
+    }
+
+    LocalDateTime now() {
+        return LocalDateTime.now(clock);
     }
 
     // ───────────── 센터 위치 · QR ─────────────
@@ -149,10 +193,9 @@ public class AttendanceQrService {
 
     @Transactional
     public QrCheckResponse qrCheck(QrCheckRequest request) {
-        Member member = requireMember();
-        Company company = member.getCompany();
+        Person member = requirePerson();
+        Company company = member.company();
         LocalDateTime now = LocalDateTime.now(clock);
-        LocalDate today = now.toLocalDate();
         String time = now.toLocalTime().format(HHMM);
 
         AttendanceSite mine = siteRepository.findByCompanyId(company.getId()).orElse(null);
@@ -178,45 +221,66 @@ public class AttendanceQrService {
         }
 
         boolean wantsCheckOut = "CHECK_OUT".equalsIgnoreCase(request.mode());
-        EmployeeAttendance row = attendanceRepository.findByMemberIdAndDate(member.getId(), today).orElse(null);
-        boolean alreadyIn = row != null && row.getCheckInTime() != null;
-
-        String result;
-        if (!alreadyIn && !wantsCheckOut) {
-            result = "CHECK_IN";
-            if (row == null) {
-                row = new EmployeeAttendance(member, company, today, AttendanceStatus.PRESENT);
-            }
-            row.recordCheckIn(now.toLocalTime().withSecond(0).withNano(0), "QR", distance);
-            attendanceRepository.save(row);
-        } else if (alreadyIn && !wantsCheckOut) {
-            result = "NEED_CONFIRM_CHECK_OUT"; // 아무것도 기록하지 않는다 — 클라이언트가 되물은 뒤 CHECK_OUT으로 다시 보낸다
-        } else {
-            result = "CHECK_OUT";
-            if (row == null) {
-                row = new EmployeeAttendance(member, company, today, AttendanceStatus.PRESENT);
-            }
-            row.recordCheckOut(now.toLocalTime().withSecond(0).withNano(0), "QR", distance);
-            attendanceRepository.save(row);
-        }
-        log(company.getId(), member.getId(), now, request, distance, result);
-        return new QrCheckResponse(result, time, distance, site.getRadiusM(), site.getAddressLabel(),
+        Recorded recorded = record(member, now, wantsCheckOut, "QR", distance, null);
+        EmployeeAttendance row = recorded.row();
+        log(member, now, request.latitude(), request.longitude(), request.accuracyM(), distance, recorded.result(),
+                "QR", null);
+        return new QrCheckResponse(recorded.result(), time, distance, site.getRadiusM(), site.getAddressLabel(),
                 hhmm(row == null ? null : row.getCheckInTime()), hhmm(row == null ? null : row.getCheckOutTime()));
     }
 
-    private QrCheckResponse reject(Member member, QrCheckRequest request, LocalDateTime now, String result,
+    /**
+     * 위치 판정을 통과한 한 번을 오늘 기록에 쓴다(QR·어르신 댁 공통).
+     * 출근 전이면 출근, 출근 뒤에 AUTO면 아무것도 쓰지 않고 NEED_CONFIRM_CHECK_OUT(되물은 뒤 CHECK_OUT으로 다시 온다),
+     * CHECK_OUT이면 퇴근(나중 값이 이긴다, 출근 행이 없으면 만든다).
+     */
+    Recorded record(Person person, LocalDateTime now, boolean wantsCheckOut, String method, Integer distance,
+                    Long elderlyId) {
+        LocalDate today = now.toLocalDate();
+        LocalTime minute = now.toLocalTime().withSecond(0).withNano(0);
+        EmployeeAttendance row = rowOf(person, today);
+        boolean alreadyIn = row != null && row.getCheckInTime() != null;
+        if (alreadyIn && !wantsCheckOut) {
+            return new Recorded("NEED_CONFIRM_CHECK_OUT", row);
+        }
+        if (row == null) {
+            row = newRow(person, today);
+        }
+        if (!alreadyIn && !wantsCheckOut) {
+            row.recordCheckIn(minute, method, distance, elderlyId);
+            return new Recorded("CHECK_IN", attendanceRepository.save(row));
+        }
+        row.recordCheckOut(minute, method, distance, elderlyId);
+        return new Recorded("CHECK_OUT", attendanceRepository.save(row));
+    }
+
+    /** 이 사람의 그날 기록(없으면 null) */
+    EmployeeAttendance rowOf(Person person, LocalDate date) {
+        return (person.admin()
+                ? attendanceRepository.findByAdminUserIdAndDate(person.adminUserId(), date)
+                : attendanceRepository.findByMemberIdAndDate(person.memberId(), date)).orElse(null);
+    }
+
+    private static EmployeeAttendance newRow(Person person, LocalDate date) {
+        return person.admin()
+                ? EmployeeAttendance.ofAdmin(person.adminUserId(), person.company(), date)
+                : new EmployeeAttendance(person.member(), person.company(), date, AttendanceStatus.PRESENT);
+    }
+
+    private QrCheckResponse reject(Person member, QrCheckRequest request, LocalDateTime now, String result,
                                    Integer distance, int radiusM, String label, String time) {
-        log(member.getCompany().getId(), member.getId(), now, request, distance, result);
-        EmployeeAttendance row = attendanceRepository.findByMemberIdAndDate(member.getId(), now.toLocalDate()).orElse(null);
+        log(member, now, request == null ? null : request.latitude(), request == null ? null : request.longitude(),
+                request == null ? null : request.accuracyM(), distance, result, "QR", null);
+        EmployeeAttendance row = rowOf(member, now.toLocalDate());
         return new QrCheckResponse(result, time, distance, radiusM, label,
                 hhmm(row == null ? null : row.getCheckInTime()), hhmm(row == null ? null : row.getCheckOutTime()));
     }
 
-    private void log(Long companyId, Long memberId, LocalDateTime now, QrCheckRequest request, Integer distance,
-                     String result) {
-        scanLogRepository.save(new AttendanceScanLog(companyId, memberId, now,
-                request == null ? null : request.latitude(), request == null ? null : request.longitude(),
-                request == null ? null : request.accuracyM(), distance, result));
+    /** 찍어 본 시도를 한 줄 남긴다(성공·실패 모두) */
+    void log(Person person, LocalDateTime now, Double latitude, Double longitude, Double accuracyM,
+             Integer distance, String result, String method, Long elderlyId) {
+        scanLogRepository.save(new AttendanceScanLog(person.company().getId(), person.memberId(), now,
+                latitude, longitude, accuracyM, distance, result).by(person.adminUserId(), method, elderlyId));
     }
 
     /** QR 안의 URL에서 t 값을 꺼낸다. /attend 경로가 아니거나 t가 없으면 null */
@@ -244,17 +308,43 @@ public class AttendanceQrService {
 
     @Transactional(readOnly = true)
     public MyRecords myRecords(String month) {
-        Member member = requireMember();
+        Person person = requirePerson();
         YearMonth ym = parseMonth(month);
         LocalDate today = LocalDate.now(clock);
-        List<DayRecord> records = attendanceRepository
-                .findByMemberIdAndDateBetweenOrderByDateAsc(member.getId(), ym.atDay(1), ym.atEndOfMonth()).stream()
+        List<EmployeeAttendance> rows = person.admin()
+                ? attendanceRepository.findByAdminUserIdAndDateBetweenOrderByDateAsc(person.adminUserId(),
+                        ym.atDay(1), ym.atEndOfMonth())
+                : attendanceRepository.findByMemberIdAndDateBetweenOrderByDateAsc(person.memberId(), ym.atDay(1),
+                        ym.atEndOfMonth());
+        EmployeeAttendance t = rowOf(person, today);
+        List<EmployeeAttendance> all = new ArrayList<>(rows);
+        if (t != null) {
+            all.add(t);
+        }
+        Map<Long, String> names = elderNames(person.company().getId(), elderIdsOf(all));
+        List<DayRecord> records = rows.stream()
                 .map(a -> new DayRecord(a.getDate().toString(), hhmm(a.getCheckInTime()), hhmm(a.getCheckOutTime()),
-                        a.getCheckInMethod(), a.getCheckOutMethod()))
+                        a.getCheckInMethod(), a.getCheckOutMethod(), place(names, a.getCheckInElderlyId()),
+                        place(names, a.getCheckOutElderlyId()), names.get(a.getCheckInElderlyId()),
+                        names.get(a.getCheckOutElderlyId())))
                 .toList();
-        EmployeeAttendance t = attendanceRepository.findByMemberIdAndDate(member.getId(), today).orElse(null);
-        return new MyRecords(new TodayRecord(today.toString(), t == null ? null : hhmm(t.getCheckInTime()),
-                t == null ? null : hhmm(t.getCheckOutTime())), records);
+        TodayRecord todayRecord = new TodayRecord(today.toString(),
+                t == null ? null : hhmm(t.getCheckInTime()), t == null ? null : hhmm(t.getCheckOutTime()),
+                t == null ? null : t.getCheckInMethod(), t == null ? null : t.getCheckOutMethod(),
+                t == null ? null : place(names, t.getCheckInElderlyId()),
+                t == null ? null : place(names, t.getCheckOutElderlyId()),
+                t == null ? null : names.get(t.getCheckInElderlyId()),
+                t == null ? null : names.get(t.getCheckOutElderlyId()));
+        return new MyRecords(todayRecord, records, waysOf(person), person.admin());
+    }
+
+    /** 이 사람이 쓸 수 있는 방식 — 어르신 댁은 기관이 켰고 송영 담당일 때만 */
+    Ways waysOf(Person person) {
+        AttendanceSite site = siteRepository.findByCompanyId(person.company().getId()).orElse(null);
+        int radius = site == null ? AttendanceSite.DEFAULT_HOME_RADIUS_M : site.getHomeRadiusM();
+        boolean home = site != null && site.isHomeCheckOn()
+                && staffRepository.existsByCompanyIdAndPersonKey(person.company().getId(), person.key());
+        return new Ways(true, home, radius, home && site.isHomeRegisterOn());
     }
 
     // ───────────── 관리자 현황 ─────────────
@@ -269,54 +359,161 @@ public class AttendanceQrService {
         List<Member> members = memberRepository.findByCompanyAndStatus(company, Member.MemberStatus.ACTIVE).stream()
                 .sorted(Comparator.comparing(m -> m.getName() == null ? "" : m.getName()))
                 .toList();
-        Map<Long, EmployeeAttendance> byMember = new LinkedHashMap<>();
-        attendanceRepository.findByCompanyIdAndDate(company.getId(), date).forEach(a -> byMember.put(a.getMember().getId(), a));
+        List<Person> people = peopleOf(company, members);
+        List<EmployeeAttendance> dayRows = attendanceRepository.findByCompanyIdAndDate(company.getId(), date);
+        Map<String, EmployeeAttendance> byPerson = new LinkedHashMap<>();
+        dayRows.forEach(a -> byPerson.put(keyOf(a), a));
         List<VacationRequest> vacations = vacationRequestRepository.findByCompanyAndDate(company, date).stream()
                 .filter(v -> v.getStatus() == VacationRequest.VacationStatus.APPROVED).toList();
+        Set<String> staff = staffKeys(company.getId());
 
         Map<Long, List<String>> teamsOf = teamDirectory.teamsByMemberId(company.getId(),
                 members.stream().map(Member::getId).toList());
+        List<AttendanceScanLog> logs = scanLogRepository
+                .findByCompanyIdAndScannedAtGreaterThanEqualAndScannedAtLessThanOrderByScannedAtDesc(
+                        company.getId(), date.atStartOfDay(), date.plusDays(1).atStartOfDay()).stream()
+                .filter(l -> isFailure(l.getResult()))
+                .toList();
+        Set<Long> elderIds = new HashSet<>(elderIdsOf(dayRows));
+        logs.forEach(l -> {
+            if (l.getElderlyId() != null) {
+                elderIds.add(l.getElderlyId());
+            }
+        });
+        Map<Long, String> elders = elderNames(company.getId(), elderIds);
+
         List<DailyRow> rows = new ArrayList<>();
         int in = 0, out = 0, notYet = 0, vac = 0;
-        for (Member m : members) {
-            EmployeeAttendance a = byMember.get(m.getId());
-            String vacation = vacationLabel(m, vacations);
+        for (Person p : people) {
+            EmployeeAttendance a = byPerson.get(p.key());
+            String vacation = vacationLabel(p, vacations);
             boolean hasIn = a != null && a.getCheckInTime() != null;
             if (hasIn) in++;
             if (a != null && a.getCheckOutTime() != null) out++;
             if (vacation != null) vac++;
             if (!hasIn && vacation == null) notYet++;
-            rows.add(new DailyRow(m.getId(), m.getName(), MemberTeams.positionName(m),
-                    joinTeams(teamsOf.get(m.getId())), teamsOf.getOrDefault(m.getId(), List.of()),
+            List<String> teams = p.admin() ? List.of() : teamsOf.getOrDefault(p.memberId(), List.of());
+            rows.add(new DailyRow(p.memberId(), p.name(), p.position(), joinTeams(teams), teams,
                     a == null ? null : hhmm(a.getCheckInTime()), a == null ? null : a.getCheckInMethod(),
                     a == null ? null : a.getCheckInDistanceM(),
                     a == null ? null : hhmm(a.getCheckOutTime()), a == null ? null : a.getCheckOutMethod(),
-                    a == null ? null : a.getCheckOutDistanceM(), vacation, a == null ? null : a.getNote()));
+                    a == null ? null : a.getCheckOutDistanceM(), vacation, a == null ? null : a.getNote(),
+                    p.key(), p.admin(), staff.contains(p.key()),
+                    a == null ? null : place(elders, a.getCheckInElderlyId()),
+                    a == null ? null : place(elders, a.getCheckOutElderlyId()),
+                    a == null ? null : elders.get(a.getCheckInElderlyId()),
+                    a == null ? null : elders.get(a.getCheckOutElderlyId())));
         }
 
-        Map<Long, String> names = new LinkedHashMap<>();
-        members.forEach(m -> names.put(m.getId(), m.getName()));
-        List<Rejected> rejected = scanLogRepository
-                .findByCompanyIdAndScannedAtGreaterThanEqualAndScannedAtLessThanOrderByScannedAtDesc(
-                        company.getId(), date.atStartOfDay(), date.plusDays(1).atStartOfDay()).stream()
-                .filter(l -> isFailure(l.getResult()))
-                .map(l -> new Rejected(l.getMemberId() == null ? null : names.getOrDefault(l.getMemberId(),
-                        memberRepository.findById(l.getMemberId()).map(Member::getName).orElse(null)),
-                        l.getScannedAt().toLocalTime().format(HHMM), l.getResult(), l.getDistanceM()))
+        Map<String, String> names = new LinkedHashMap<>();
+        people.forEach(p -> names.put(p.key(), p.name()));
+        List<Rejected> rejected = logs.stream()
+                .map(l -> new Rejected(nameOfLog(l, names), l.getScannedAt().toLocalTime().format(HHMM),
+                        l.getResult(), l.getDistanceM(), l.getMethod() == null ? "QR" : l.getMethod(),
+                        elders.get(l.getElderlyId()), place(elders, l.getElderlyId())))
                 .toList();
 
         return new Daily(date.toString(), site.getRadiusM(),
                 new Counts(rows.size(), in, out, notYet, vac), rows, rejected);
     }
 
+    /** 관리자 계정(지워지지 않은)이 먼저, 그다음 직원 — 둘 다 이름순 */
+    List<Person> peopleOf(Company company, List<Member> members) {
+        List<Person> out = new ArrayList<>();
+        userRepository.findByCompanyAndDeletedAtIsNull(company).stream()
+                .sorted(Comparator.comparing(u -> u.getUsername() == null ? "" : u.getUsername()))
+                .forEach(u -> out.add(adminPerson(company, u)));
+        members.forEach(m -> out.add(memberPerson(m)));
+        return out;
+    }
+
+    private static Person adminPerson(Company company, AppUser u) {
+        return new Person(company, null, u.getId(), u.getUsername(), ChatService.toAdminChatUserId(u.getId()),
+                adminPosition(u));
+    }
+
+    private static Person memberPerson(Member m) {
+        return new Person(m.getCompany(), m, null, m.getName(), String.valueOf(m.getId()),
+                MemberTeams.positionName(m));
+    }
+
+    static String adminPosition(AppUser u) {
+        if (u.getPosition() != null && !u.getPosition().isBlank()) {
+            return u.getPosition().trim();
+        }
+        if (u.getPositionEntity() != null && u.getPositionEntity().getName() != null) {
+            return u.getPositionEntity().getName();
+        }
+        return "관리자";
+    }
+
+    /** 기록 한 줄의 사람 열쇠 — 직원 "12" / 관리자 "admin_3" */
+    static String keyOf(EmployeeAttendance a) {
+        return a.getAdminUserId() != null ? ChatService.toAdminChatUserId(a.getAdminUserId())
+                : String.valueOf(a.getMember().getId());
+    }
+
+    private String nameOfLog(AttendanceScanLog l, Map<String, String> names) {
+        if (l.getAdminUserId() != null) {
+            String key = ChatService.toAdminChatUserId(l.getAdminUserId());
+            return names.containsKey(key) ? names.get(key)
+                    : userRepository.findById(l.getAdminUserId()).map(AppUser::getUsername).orElse(null);
+        }
+        if (l.getMemberId() == null) {
+            return null;
+        }
+        String key = String.valueOf(l.getMemberId());
+        return names.containsKey(key) ? names.get(key)
+                : memberRepository.findById(l.getMemberId()).map(Member::getName).orElse(null);
+    }
+
+    Set<String> staffKeys(Long companyId) {
+        Set<String> out = new HashSet<>();
+        staffRepository.findByCompanyIdOrderByIdAsc(companyId).forEach(s -> out.add(s.getPersonKey()));
+        return out;
+    }
+
+    /** 기록들이 가리키는 어르신 id(출근·퇴근) */
+    static Set<Long> elderIdsOf(Collection<EmployeeAttendance> rows) {
+        Set<Long> ids = new HashSet<>();
+        for (EmployeeAttendance a : rows) {
+            if (a.getCheckInElderlyId() != null) ids.add(a.getCheckInElderlyId());
+            if (a.getCheckOutElderlyId() != null) ids.add(a.getCheckOutElderlyId());
+        }
+        return ids;
+    }
+
+    /** 기관 안 어르신의 이름(복호화된) — 다른 기관 어르신은 빠진다 */
+    Map<Long, String> elderNames(Long companyId, Collection<Long> ids) {
+        Map<Long, String> out = new LinkedHashMap<>();
+        if (ids == null || ids.isEmpty()) {
+            return out;
+        }
+        for (Elderly e : elderRepository.findAllById(ids.stream().filter(Objects::nonNull).toList())) {
+            boolean mine = (e.getCompany() != null && companyId.equals(e.getCompany().getId()))
+                    || (e.getUser() != null && e.getUser().getCompany() != null
+                    && companyId.equals(e.getUser().getCompany().getId()));
+            if (mine) {
+                out.put(e.getId(), e.getName());
+            }
+        }
+        return out;
+    }
+
+    /** "김순자 어르신 댁" — 이름을 모르면 null */
+    static String place(Map<Long, String> names, Long elderlyId) {
+        String name = elderlyId == null ? null : names.get(elderlyId);
+        return name == null || name.isBlank() ? null : name + " 어르신 댁";
+    }
+
     private static boolean isFailure(String result) {
         return !Set.of("CHECK_IN", "CHECK_OUT", "NEED_CONFIRM_CHECK_OUT").contains(result);
     }
 
-    private static String vacationLabel(Member m, List<VacationRequest> vacations) {
+    private static String vacationLabel(Person p, List<VacationRequest> vacations) {
         for (VacationRequest v : vacations) {
-            boolean mine = (v.getUserId() != null && v.getUserId().equals(String.valueOf(m.getId())))
-                    || (v.getUserId() == null && m.getName() != null && m.getName().equals(v.getUserName()));
+            boolean mine = (v.getUserId() != null && v.getUserId().equals(p.key()))
+                    || (v.getUserId() == null && p.name() != null && p.name().equals(v.getUserName()));
             if (mine) {
                 var d = v.getDurationEnum();
                 return d == VacationRequest.VacationDuration.FULL_DAY ? "연차"
@@ -333,17 +530,21 @@ public class AttendanceQrService {
         Company company = caller.company();
         List<Member> members = memberRepository.findByCompanyAndStatus(company, Member.MemberStatus.ACTIVE).stream()
                 .sorted(Comparator.comparing(m -> m.getName() == null ? "" : m.getName())).toList();
-        Map<Long, Map<String, MonthDay>> days = new LinkedHashMap<>();
-        for (EmployeeAttendance a : attendanceRepository.findByCompanyIdAndDateBetween(company.getId(),
-                ym.atDay(1), ym.atEndOfMonth())) {
-            days.computeIfAbsent(a.getMember().getId(), k -> new java.util.TreeMap<>())
+        List<EmployeeAttendance> monthRows = attendanceRepository.findByCompanyIdAndDateBetween(company.getId(),
+                ym.atDay(1), ym.atEndOfMonth());
+        Map<Long, String> elders = elderNames(company.getId(), elderIdsOf(monthRows));
+        Map<String, Map<String, MonthDay>> days = new LinkedHashMap<>();
+        for (EmployeeAttendance a : monthRows) {
+            days.computeIfAbsent(keyOf(a), k -> new java.util.TreeMap<>())
                     .put(a.getDate().toString(), new MonthDay(hhmm(a.getCheckInTime()), hhmm(a.getCheckOutTime()),
-                            a.getCheckInMethod(), a.getCheckOutMethod()));
+                            a.getCheckInMethod(), a.getCheckOutMethod(), place(elders, a.getCheckInElderlyId()),
+                            place(elders, a.getCheckOutElderlyId()), elders.get(a.getCheckInElderlyId()),
+                            elders.get(a.getCheckOutElderlyId())));
         }
-        List<MonthMember> result = members.stream().map(m -> {
-            Map<String, MonthDay> mine = days.getOrDefault(m.getId(), Map.of());
+        List<MonthMember> result = peopleOf(company, members).stream().map(p -> {
+            Map<String, MonthDay> mine = days.getOrDefault(p.key(), Map.of());
             int worked = (int) mine.values().stream().filter(d -> d.in() != null || d.out() != null).count();
-            return new MonthMember(m.getId(), m.getName(), MemberTeams.positionName(m), worked, mine);
+            return new MonthMember(p.memberId(), p.name(), p.position(), worked, mine, p.key(), p.admin());
         }).toList();
         return new Monthly(ym.toString(), result);
     }
@@ -353,25 +554,30 @@ public class AttendanceQrService {
     @Transactional
     public RecordView saveRecord(RecordInput input) {
         WorkTaskAccess.Caller caller = requireAdmin();
-        if (input == null || input.memberId() == null || input.date() == null) {
+        if (input == null || (input.memberId() == null && (input.personId() == null || input.personId().isBlank()))
+                || input.date() == null) {
             throw new CustomException("직원과 날짜를 알려 주세요", HttpStatus.BAD_REQUEST);
         }
-        Member member = memberRepository.findById(input.memberId())
-                .filter(m -> m.getCompany() != null && m.getCompany().getId().equals(caller.companyId()))
-                .orElseThrow(() -> new CustomException("직원을 찾을 수 없습니다", HttpStatus.NOT_FOUND));
+        Person person = personInCompany(caller.company(), input.memberId(), input.personId());
         LocalDate date = parseDate(input.date());
         LocalTime in = parseTime(input.checkInTime());
         LocalTime out = parseTime(input.checkOutTime());
-        EmployeeAttendance row = attendanceRepository.findByMemberIdAndDate(member.getId(), date)
-                .orElseGet(() -> new EmployeeAttendance(member, member.getCompany(), date, AttendanceStatus.PRESENT));
-        row.recordCheckIn(in, in == null ? null : "MANUAL", null);
-        row.recordCheckOut(out, out == null ? null : "MANUAL", null);
+        EmployeeAttendance found = rowOf(person, date);
+        EmployeeAttendance row = found != null ? found : newRow(person, date);
+        // 시간이 그대로면 방식·어르신 댁도 그대로 둔다 — 메모만 고쳐도 'QR'이 '직접 입력'으로 바뀌지 않게
+        if (!Objects.equals(in, row.getCheckInTime())) {
+            row.recordCheckIn(in, in == null ? null : "MANUAL", null, null);
+        }
+        if (!Objects.equals(out, row.getCheckOutTime())) {
+            row.recordCheckOut(out, out == null ? null : "MANUAL", null, null);
+        }
         if (input.note() != null) {
             row.updateNote(trimToNull(input.note(), 500));
         }
         EmployeeAttendance saved = attendanceRepository.save(row);
-        return new RecordView(member.getId(), date.toString(), hhmm(saved.getCheckInTime()),
-                hhmm(saved.getCheckOutTime()), saved.getCheckInMethod(), saved.getCheckOutMethod(), saved.getNote());
+        return new RecordView(person.memberId(), date.toString(), hhmm(saved.getCheckInTime()),
+                hhmm(saved.getCheckOutTime()), saved.getCheckInMethod(), saved.getCheckOutMethod(), saved.getNote(),
+                person.key());
     }
 
     // ───────────── 도우미 ─────────────
@@ -381,7 +587,7 @@ public class AttendanceQrService {
         return names == null || names.isEmpty() ? null : String.join("·", names);
     }
 
-    private WorkTaskAccess.Caller requireAdmin() {
+    WorkTaskAccess.Caller requireAdmin() {
         WorkTaskAccess.Caller caller = access.requireCaller();
         if (!caller.admin()) {
             throw new CustomException("관리자만 할 수 있어요", HttpStatus.FORBIDDEN);
@@ -389,18 +595,58 @@ public class AttendanceQrService {
         return caller;
     }
 
-    private Member requireMember() {
+    /** 부른 사람 — 직원 또는 관리자 계정. 관리자도 출퇴근을 찍는다(2026-12-06) */
+    Person requirePerson() {
         WorkTaskAccess.Caller caller = access.requireCaller();
         String id = caller.personId();
-        if (id == null || id.startsWith("admin_")) {
-            throw new CustomException("직원 계정으로만 출퇴근을 기록할 수 있어요", HttpStatus.FORBIDDEN);
+        if (id == null || id.isBlank()) {
+            throw new CustomException("출퇴근을 기록할 수 없는 계정이에요", HttpStatus.FORBIDDEN);
         }
-        return memberRepository.findById(Long.valueOf(id))
+        if (id.startsWith("admin_")) {
+            Long userId = parseId(id.substring("admin_".length()));
+            AppUser user = userId == null ? null : userRepository.findById(userId)
+                    .filter(u -> u.getDeletedAt() == null && u.getCompany() != null
+                            && u.getCompany().getId().equals(caller.companyId()))
+                    .orElse(null);
+            if (user == null) {
+                throw new CustomException("관리자 정보를 찾을 수 없습니다", HttpStatus.FORBIDDEN);
+            }
+            return adminPerson(caller.company(), user);
+        }
+        Long memberId = parseId(id);
+        return memberPerson((memberId == null ? java.util.Optional.<Member>empty() : memberRepository.findById(memberId))
                 .filter(m -> m.getCompany() != null)
-                .orElseThrow(() -> new CustomException("직원 정보를 찾을 수 없습니다", HttpStatus.FORBIDDEN));
+                .orElseThrow(() -> new CustomException("직원 정보를 찾을 수 없습니다", HttpStatus.FORBIDDEN)));
     }
 
-    private static String hhmm(LocalTime time) {
+    /** 관리자가 고르는 사람 — 같은 기관의 직원(memberId) 또는 관리자 계정(personId "admin_3") */
+    Person personInCompany(Company company, Long memberId, String personId) {
+        String key = personId != null && !personId.isBlank() ? personId.trim()
+                : memberId == null ? null : String.valueOf(memberId);
+        if (key != null && key.startsWith("admin_")) {
+            Long userId = parseId(key.substring("admin_".length()));
+            return (userId == null ? java.util.Optional.<AppUser>empty() : userRepository.findById(userId))
+                    .filter(u -> u.getDeletedAt() == null && u.getCompany() != null
+                            && u.getCompany().getId().equals(company.getId()))
+                    .map(u -> adminPerson(company, u))
+                    .orElseThrow(() -> new CustomException("관리자를 찾을 수 없습니다", HttpStatus.NOT_FOUND));
+        }
+        Long id = key == null ? null : parseId(key);
+        return (id == null ? java.util.Optional.<Member>empty() : memberRepository.findById(id))
+                .filter(m -> m.getCompany() != null && m.getCompany().getId().equals(company.getId()))
+                .map(AttendanceQrService::memberPerson)
+                .orElseThrow(() -> new CustomException("직원을 찾을 수 없습니다", HttpStatus.NOT_FOUND));
+    }
+
+    private static Long parseId(String text) {
+        try {
+            return Long.valueOf(text.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    static String hhmm(LocalTime time) {
         return time == null ? null : time.format(HHMM);
     }
 

@@ -69,6 +69,13 @@ public class ElderService {
     @Autowired
     private ResourceScopeGuard resourceScopeGuard;
 
+    /** 주소가 새로 생기거나 바뀌면 어르신 댁 위치(어르신 댁 출퇴근)를 주소로 다시 찾는다 */
+    @Autowired
+    private AttendanceHomeService attendanceHomeService;
+
+    /** 엑셀 일괄 등록에서 주소 좌표를 바로 찾는 최대 인원 — 넘으면 '주소로 한꺼번에 찾기'에 맡긴다 */
+    static final int BULK_GEOCODE_LIMIT = 30;
+
     public void addElder(Long userId, AddElderRequest addElderRequest) throws Exception {
 
         Location homeAddress = null; // 좌표 미사용 — 주소 좌표 변환 기능 제거 (배차 서비스 종료)
@@ -78,6 +85,7 @@ public class ElderService {
         Elderly elderly = new Elderly(addElderRequest.name(), addElderRequest.homeAddress(), homeAddress,
                 addElderRequest.requiredFrontSeat(), user);
         elderRepository.save(elderly);
+        attendanceHomeService.onAddressSaved(elderly, null, addElderRequest.homeAddress(), null);
     }
 
 
@@ -104,8 +112,10 @@ public class ElderService {
         Elderly elderly = elderRepository.findById(id).orElseThrow();
         resourceScopeGuard.requireSameCompany(elderly.getCompany(),
                 elderly.getUser() != null ? elderly.getUser().getCompany() : null);
+        String before = elderly.getHomeAddressName();
         elderly.update(elderUpdateRequestDTO.name(), elderUpdateRequestDTO.homeAddress(), updatedHomeAddress,
                 elderUpdateRequestDTO.requiredFrontSeat());
+        attendanceHomeService.onAddressSaved(elderly, before, elderUpdateRequestDTO.homeAddress(), null);
     }
 
     @Transactional
@@ -166,6 +176,7 @@ public class ElderService {
         }
         applyCareProfile(elderly, request.careProfile());
         elderRepository.save(elderly);
+        attendanceHomeService.onAddressSaved(elderly, null, request.homeAddress(), null);
     }
 
     /**
@@ -203,6 +214,9 @@ public class ElderService {
         }).collect(Collectors.toList());
 
         elderRepository.saveAll(elders);
+        if (elders.size() <= BULK_GEOCODE_LIMIT) {
+            elders.forEach(e -> attendanceHomeService.onAddressSaved(e, null, e.getHomeAddressName(), null));
+        }
         return elders.size();
     }
 
@@ -215,7 +229,9 @@ public class ElderService {
 
         if (request.homeAddress() != null && !request.homeAddress().isBlank()) {
             Location updatedHomeAddress = null; // 좌표 미사용 — 주소 좌표 변환 기능 제거 (배차 서비스 종료)
+            String before = elderly.getHomeAddressName();
             elderly.update(request.name(), request.homeAddress(), updatedHomeAddress, request.requiredFrontSeat());
+            attendanceHomeService.onAddressSaved(elderly, before, request.homeAddress(), null);
         } else {
             elderly.updateName(request.name());
             elderly.update(request.requiredFrontSeat());

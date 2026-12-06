@@ -24,6 +24,7 @@ import lombok.NoArgsConstructor;
 public class AttendanceSite {
 
     public static final int DEFAULT_RADIUS_M = 100;
+    public static final int DEFAULT_HOME_RADIUS_M = 150;
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -52,6 +53,17 @@ public class AttendanceSite {
     @Column(name = "updated_by_name", length = 50)
     private String updatedByName;
 
+    /** 어르신 댁 근처 출퇴근(송영 담당) */
+    @Column(name = "home_check_on", nullable = false)
+    private boolean homeCheckOn = false;
+
+    @Column(name = "home_radius_m", nullable = false)
+    private int homeRadiusM = DEFAULT_HOME_RADIUS_M;
+
+    /** 송영 담당이 위치 없는 어르신 댁을 댁 앞에서 등록할 수 있다 */
+    @Column(name = "home_register_on", nullable = false)
+    private boolean homeRegisterOn = true;
+
     public AttendanceSite(Company company, String qrToken, Double latitude, Double longitude, String addressLabel) {
         this.company = company;
         this.qrToken = qrToken;
@@ -75,6 +87,13 @@ public class AttendanceSite {
 
     public void reissue(String newToken, String by) {
         this.qrToken = newToken;
+        touch(by);
+    }
+
+    public void updateHomeCheck(boolean on, int radiusM, boolean registerOn, String by) {
+        this.homeCheckOn = on;
+        this.homeRadiusM = radiusM;
+        this.homeRegisterOn = registerOn;
         touch(by);
     }
 

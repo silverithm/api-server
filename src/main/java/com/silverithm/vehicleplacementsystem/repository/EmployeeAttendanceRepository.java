@@ -19,4 +19,10 @@ public interface EmployeeAttendanceRepository extends JpaRepository<EmployeeAtte
     List<EmployeeAttendance> findByMemberIdAndDateBetweenOrderByDateAsc(Long memberId, LocalDate from, LocalDate to);
 
     List<EmployeeAttendance> findByCompanyIdAndDateBetween(Long companyId, LocalDate from, LocalDate to);
+
+    /** 관리자 계정(app_user)의 하루 */
+    Optional<EmployeeAttendance> findByAdminUserIdAndDate(Long adminUserId, LocalDate date);
+
+    List<EmployeeAttendance> findByAdminUserIdAndDateBetweenOrderByDateAsc(Long adminUserId, LocalDate from,
+                                                                          LocalDate to);
 }
