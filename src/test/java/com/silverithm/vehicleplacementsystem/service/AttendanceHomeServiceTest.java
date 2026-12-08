@@ -186,7 +186,7 @@ class AttendanceHomeServiceTest {
         HomeSettings s = service.settings();
         assertThat(s.homeCheckOn()).isFalse();
         assertThat(s.homeRadiusM()).isEqualTo(150);
-        assertThat(s.homeRegisterOn()).isTrue();
+        assertThat(s.homeRegisterOn()).isFalse(); // 댁 앞 등록은 기본 꺼짐 — 위치는 주소로 넣는다
 
         asMember(driver);
         HomeCheckResponse r = check("AUTO", SOON_LAT, SOON_LNG, 10);

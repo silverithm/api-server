@@ -62,7 +62,7 @@ public class AttendanceSite {
 
     /** 직원이 위치 없는 어르신 댁을 댁 앞에서 등록할 수 있다 */
     @Column(name = "home_register_on", nullable = false)
-    private boolean homeRegisterOn = true;
+    private boolean homeRegisterOn = false;
 
     public AttendanceSite(Company company, String qrToken, Double latitude, Double longitude, String addressLabel) {
         this.company = company;
