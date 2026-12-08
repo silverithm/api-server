@@ -106,6 +106,12 @@ public class AttendanceController {
         return ResponseEntity.ok(attendanceHomeService.geocodeAll());
     }
 
+    /** 엑셀로 어르신 댁 주소 넣기 — save=false 미리보기, save=true 저장 (최대 500줄) */
+    @PostMapping("/homes/import")
+    public ResponseEntity<AttendanceQrDto.HomeImport> importHomes(@RequestBody AttendanceQrDto.HomeImportRequest request) {
+        return ResponseEntity.ok(attendanceHomeService.importHomes(request));
+    }
+
     @GetMapping("/address-search")
     public ResponseEntity<List<AttendanceQrDto.AddressHit>> addressSearch(@RequestParam(required = false) String q) {
         return ResponseEntity.ok(attendanceHomeService.addressSearch(q));

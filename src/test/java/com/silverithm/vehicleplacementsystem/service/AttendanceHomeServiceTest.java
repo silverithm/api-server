@@ -20,6 +20,10 @@ import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.GeocodeAll;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HereInput;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeCheckRequest;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeCheckResponse;
+import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeImport;
+import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeImportRequest;
+import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeImportResult;
+import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeImportRow;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeInput;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeRow;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeSettings;
@@ -40,6 +44,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -488,6 +493,153 @@ class AttendanceHomeServiceTest {
         assertThatThrownBy(() -> service.addressSearch("진주시청")).isInstanceOf(CustomException.class);
     }
 
+    // ───────────── 엑셀로 주소 넣기 (12/8) ─────────────
+
+    private static final String MAL_ADDR = "경남 진주시 강남동 2";
+    private static final String NEW_ADDR = "경남 진주시 상평동 10";
+
+    private void kakaoKnows(String address, double lat, double lng) {
+        when(kakao.geocode(address)).thenReturn(Optional.of(new KakaoLocalClient.Place(address + " (도로명)", "", lat,
+                lng)));
+    }
+
+    private HomeImport importRows(boolean save, boolean overwrite, HomeImportRow... rows) {
+        return service.importHomes(new HomeImportRequest(List.of(rows), save, overwrite));
+    }
+
+    private static HomeImportResult rowOf(HomeImport r, int row) {
+        return r.rows().stream().filter(x -> x.row() == row).findFirst().orElseThrow();
+    }
+
+    @Test
+    @DisplayName("엑셀 미리보기 — 이름으로 찾고 결과 코드를 줄마다 준다, 아무것도 저장하지 않는다")
+    void importPreview() {
+        Elderly twinA = elder("정옥순", null, company);
+        Elderly twinB = elder("정옥순", null, company);
+        kakaoKnows(MAL_ADDR, 35.18, 128.09);
+        kakaoKnows(NEW_ADDR, 35.19, 128.10);
+        when(kakao.geocode("없는 주소 99")).thenReturn(Optional.empty());
+        asBoss();
+        HomeImport r = importRows(false, false,
+                new HomeImportRow(2, "박 말순 어르신", "경남  진주시 강남동 2 "),   // OK (띄어쓰기·'어르신' 무시)
+                new HomeImportRow(3, "홍길동", NEW_ADDR),                          // NO_ELDER
+                new HomeImportRow(4, "정옥순", NEW_ADDR),                          // DUPLICATE_NAME
+                new HomeImportRow(5, "이영자", ""),                                // NO_ADDRESS (위치는 있지만 주소 칸 비어 있음)
+                new HomeImportRow(6, "김순자", NEW_ADDR),                          // ALREADY
+                new HomeImportRow(7, "박말순", NEW_ADDR),                          // DUPLICATE_ROW
+                new HomeImportRow(8, "최없음", "없는 주소 99"));                   // NO_ELDER
+        assertThat(rowOf(r, 2).result()).isEqualTo("OK");
+        assertThat(rowOf(r, 2).elderlyId()).isEqualTo(mal.getId());
+        assertThat(rowOf(r, 2).elderName()).isEqualTo("박말순");
+        assertThat(rowOf(r, 2).label()).isEqualTo(MAL_ADDR + " (도로명)");
+        assertThat(rowOf(r, 2).latitude()).isEqualTo(35.18);
+        assertThat(rowOf(r, 2).saved()).isFalse();
+        assertThat(rowOf(r, 3).result()).isEqualTo("NO_ELDER");
+        assertThat(rowOf(r, 4).result()).isEqualTo("DUPLICATE_NAME");
+        assertThat(rowOf(r, 4).sameName()).isEqualTo(2);
+        assertThat(rowOf(r, 5).result()).isEqualTo("NO_ADDRESS");
+        assertThat(rowOf(r, 6).result()).isEqualTo("ALREADY");
+        assertThat(rowOf(r, 7).result()).isEqualTo("DUPLICATE_ROW");
+        assertThat(rowOf(r, 8).result()).isEqualTo("NO_ELDER");
+        assertThat(r.save()).isFalse();
+        assertThat(r.total()).isEqualTo(7);
+        assertThat(r.ok()).isEqualTo(1);
+        assertThat(r.skipped()).isEqualTo(2);
+        assertThat(r.failed()).isEqualTo(4);
+        assertThat(r.saved()).isZero();
+        assertThat(homeRepository.findById(mal.getId())).isEmpty();
+        assertThat(homeRepository.findById(twinA.getId())).isEmpty();
+        assertThat(homeRepository.findById(twinB.getId())).isEmpty();
+        // 같은 주소는 한 번만 묻는다 — 띄어쓰기를 정리한 주소로
+        verify(kakao).geocode(MAL_ADDR);
+    }
+
+    @Test
+    @DisplayName("엑셀 저장 — OK 줄만 ADDRESS로 저장하고, 비어 있는 어르신 주소를 채운다")
+    void importSave() {
+        kakaoKnows(NEW_ADDR, 35.19, 128.10);
+        when(kakao.geocode("못 찾는 곳")).thenReturn(Optional.empty());
+        asBoss();
+        HomeImport r = importRows(true, false,
+                new HomeImportRow(2, "이영자", NEW_ADDR),     // 위치 있음 → ALREADY
+                new HomeImportRow(3, "박말순", "못 찾는 곳"),  // NOT_FOUND
+                new HomeImportRow(4, "김순자", NEW_ADDR));    // ALREADY
+        assertThat(r.saved()).isZero();
+        assertThat(rowOf(r, 3).result()).isEqualTo("NOT_FOUND");
+
+        homeRepository.deleteById(young.getId());
+        HomeImport saved = importRows(true, false, new HomeImportRow(2, "이영자", NEW_ADDR));
+        assertThat(saved.saved()).isEqualTo(1);
+        assertThat(rowOf(saved, 2).saved()).isTrue();
+        ElderHomeLocation home = homeRepository.findById(young.getId()).orElseThrow();
+        assertThat(home.getSource()).isEqualTo("ADDRESS");
+        assertThat(home.getLatitude()).isEqualTo(35.19);
+        assertThat(home.getSetByName()).isEqualTo(boss.getUsername());
+        // 이영자는 주소가 비어 있었다 → 올린 주소로 채움
+        assertThat(elderRepository.findById(young.getId()).orElseThrow().getHomeAddressName()).isEqualTo(NEW_ADDR);
+    }
+
+    @Test
+    @DisplayName("엑셀 덮어쓰기 — 위치가 있던 분도 주소로 바꾸고, 원래 적힌 어르신 주소는 그대로 둔다")
+    void importOverwrite() {
+        kakaoKnows(NEW_ADDR, 35.19, 128.10);
+        asBoss();
+        HomeImport r = importRows(true, true, new HomeImportRow(2, "김순자", NEW_ADDR));
+        assertThat(rowOf(r, 2).result()).isEqualTo("OK");
+        assertThat(rowOf(r, 2).replaced()).isTrue();
+        ElderHomeLocation home = homeRepository.findById(soon.getId()).orElseThrow();
+        assertThat(home.getSource()).isEqualTo("ADDRESS");
+        assertThat(home.getLatitude()).isEqualTo(35.19);
+        assertThat(elderRepository.findById(soon.getId()).orElseThrow().getHomeAddressName())
+                .isEqualTo("경남 진주시 주약동 1");
+    }
+
+    @Test
+    @DisplayName("엑셀 — 센터 주소를 적은 줄은 AT_CENTER로 저장하지 않는다")
+    void importAtCenter() {
+        kakaoKnows("진주시 주약동 721", LAT, LNG);
+        asBoss();
+        HomeImport r = importRows(true, false, new HomeImportRow(2, "박말순", "진주시 주약동 721"));
+        assertThat(rowOf(r, 2).result()).isEqualTo("AT_CENTER");
+        assertThat(r.saved()).isZero();
+        assertThat(homeRepository.findById(mal.getId())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("엑셀 — 관리자만, 빈 요청·500줄 초과는 400, 카카오 키가 없으면 503, 다른 기관 어르신은 못 찾는다")
+    void importGuards() {
+        asMember(driver);
+        assertThatThrownBy(() -> importRows(false, false, new HomeImportRow(2, "박말순", MAL_ADDR)))
+                .isInstanceOf(CustomException.class);
+        asBoss();
+        assertThatThrownBy(() -> service.importHomes(new HomeImportRequest(List.of(), false, false)))
+                .satisfies(t -> assertThat(status(t)).isEqualTo(400));
+        assertThatThrownBy(() -> service.importHomes(null))
+                .satisfies(t -> assertThat(status(t)).isEqualTo(400));
+        List<HomeImportRow> many = new ArrayList<>();
+        for (int i = 0; i < 501; i++) {
+            many.add(new HomeImportRow(i + 2, "박말순", MAL_ADDR));
+        }
+        assertThatThrownBy(() -> service.importHomes(new HomeImportRequest(many, false, false)))
+                .satisfies(t -> assertThat(status(t)).isEqualTo(400))
+                .hasMessageContaining("500줄");
+        when(kakao.ready()).thenReturn(false);
+        assertThatThrownBy(() -> importRows(false, false, new HomeImportRow(2, "박말순", MAL_ADDR)))
+                .satisfies(t -> assertThat(status(t)).isEqualTo(503));
+        when(kakao.ready()).thenReturn(true);
+        elder("남어르신", null, other);
+        HomeImport r = importRows(false, false, new HomeImportRow(2, "남어르신", MAL_ADDR));
+        assertThat(rowOf(r, 2).result()).isEqualTo("NO_ELDER");
+    }
+
+    @Test
+    @DisplayName("이름 맞추기 — 띄어쓰기와 끝의 '어르신'·'님'을 뺀다")
+    void nameKey() {
+        assertThat(AttendanceHomeService.nameKey(" 김 순자 어르신")).isEqualTo("김순자");
+        assertThat(AttendanceHomeService.nameKey("김순자님")).isEqualTo("김순자");
+        assertThat(AttendanceHomeService.nameKey(null)).isEmpty();
+    }
+
     @Test
     @DisplayName("JSON 필드 이름이 약속과 같다")
     void jsonFieldNames() throws Exception {
@@ -505,6 +657,15 @@ class AttendanceHomeServiceTest {
         assertThat(homes.fieldNames()).toIterable().containsExactlyInAnyOrder("radiusM", "total", "located", "rows");
         assertThat(homes.get("rows").get(0).fieldNames()).toIterable().containsExactlyInAnyOrder("elderlyId", "name",
                 "address", "latitude", "longitude", "source", "setBy", "setAt");
+        when(kakao.geocode(anyString())).thenReturn(Optional.of(new KakaoLocalClient.Place("경남 진주시 강남동 2", "",
+                35.18, 128.09)));
+        var imported = mapper.readTree(mapper.writeValueAsString(service.importHomes(new HomeImportRequest(
+                List.of(new HomeImportRow(2, "박말순", "경남 진주시 강남동 2")), false, false))));
+        assertThat(imported.fieldNames()).toIterable().containsExactlyInAnyOrder("save", "total", "ok", "skipped",
+                "failed", "saved", "rows");
+        assertThat(imported.get("rows").get(0).fieldNames()).toIterable().containsExactlyInAnyOrder("row", "name",
+                "address", "result", "elderlyId", "elderName", "label", "latitude", "longitude", "replaced", "saved",
+                "sameName");
         var daily = mapper.readTree(mapper.writeValueAsString(qr.daily("2026-12-07")));
         assertThat(daily.get("rows").get(0).get("personId").asText()).isEqualTo("admin_" + boss.getId());
     }

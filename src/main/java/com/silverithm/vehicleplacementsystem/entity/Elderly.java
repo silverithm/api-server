@@ -87,6 +87,15 @@ public class Elderly extends Node {
         this.name = name;
     }
 
+    /** 엑셀로 어르신 댁 주소를 넣을 때 — 비어 있을 때만 채운다(이미 적힌 주소는 그대로 둔다) */
+    public boolean fillHomeAddressNameIfEmpty(String address) {
+        if (address == null || address.isBlank() || (homeAddressName != null && !homeAddressName.isBlank())) {
+            return false;
+        }
+        this.homeAddressName = address.trim();
+        return true;
+    }
+
     public void update(boolean requiredFrontSeat) {
         this.requiredFrontSeat = requiredFrontSeat;
     }

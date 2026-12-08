@@ -122,6 +122,29 @@ public final class AttendanceQrDto {
     public record AddressHit(String label, String address, double latitude, double longitude) {
     }
 
+    /** 엑셀 한 줄 — row는 엑셀 줄 번호(화면에 그대로 보여 준다) */
+    public record HomeImportRow(Integer row, String name, String address) {
+    }
+
+    /** save=false면 미리보기(아무것도 저장하지 않음), overwrite=true면 위치가 이미 있는 분도 주소로 바꾼다 */
+    public record HomeImportRequest(List<HomeImportRow> rows, Boolean save, Boolean overwrite) {
+    }
+
+    /**
+     * result: OK · NO_ELDER · DUPLICATE_NAME · NO_ADDRESS · NOT_FOUND · ALREADY · DUPLICATE_ROW · AT_CENTER.
+     * OK일 때 elderlyId·elderName·label(카카오가 찾은 주소)·좌표가 있다. replaced는 있던 위치를 바꾸는 줄,
+     * saved는 이번 요청에서 실제로 저장한 줄. sameName은 DUPLICATE_NAME일 때 같은 이름 어르신 수.
+     */
+    public record HomeImportResult(int row, String name, String address, String result, Long elderlyId,
+                                   String elderName, String label, Double latitude, Double longitude,
+                                   boolean replaced, boolean saved, int sameName) {
+    }
+
+    /** ok: 저장할 수 있는 줄, skipped: 이미 있음·중복 줄, failed: 나머지, saved: 실제로 저장한 줄 */
+    public record HomeImport(boolean save, int total, int ok, int skipped, int failed, int saved,
+                             List<HomeImportResult> rows) {
+    }
+
     /** 켜면 모든 직원·관리자가 어르신 댁 출퇴근을 쓴다(12/7 송영 담당 지정 없앰) */
     public record HomeSettings(boolean homeCheckOn, int homeRadiusM, boolean homeRegisterOn) {
     }

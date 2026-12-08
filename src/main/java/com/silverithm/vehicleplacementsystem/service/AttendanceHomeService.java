@@ -6,6 +6,10 @@ import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.GeocodeAll;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HereInput;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeCheckRequest;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeCheckResponse;
+import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeImport;
+import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeImportRequest;
+import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeImportResult;
+import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeImportRow;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeInput;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeRow;
 import com.silverithm.vehicleplacementsystem.dto.AttendanceQrDto.HomeSettings;
@@ -24,8 +28,11 @@ import com.silverithm.vehicleplacementsystem.util.GeoDistance;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -49,6 +56,10 @@ public class AttendanceHomeService {
     public static final double MAX_REGISTER_ACCURACY_M = 50;
     /** '주소로 한꺼번에 찾기' 한 번에 카카오에 묻는 최대 인원 — 요청이 너무 길어지지 않게 */
     public static final int GEOCODE_BATCH = 100;
+    /** 엑셀로 주소 넣기 한 번에 받는 최대 줄 — 어르신 대량 등록(500명)과 같다 */
+    public static final int IMPORT_MAX_ROWS = 500;
+    /** elderly.home_address_name 평문 한도(암호문 열 길이 기준) */
+    private static final int ADDRESS_MAX = 200;
 
     private final AttendanceQrService qr;
     private final AttendanceSiteRepository siteRepository;
@@ -255,6 +266,118 @@ public class AttendanceHomeService {
             found++;
         }
         return new GeocodeAll(found, failed, skipped, remaining);
+    }
+
+    /**
+     * 엑셀로 어르신 댁 주소 넣기 (12/8 숲속 — 어르신 82분 모두 주소가 비어 '주소로 한꺼번에 찾기'가 안 먹혔다).
+     * 이름으로 어르신을 찾고 주소를 카카오로 좌표로 바꾼다. save=false면 미리보기만, save=true면 OK 줄만 저장하고
+     * 어르신 주소가 비어 있으면 올린 주소로 채운다. 동명이인은 누구인지 몰라 저장하지 않는다.
+     */
+    @Transactional
+    public HomeImport importHomes(HomeImportRequest request) {
+        WorkTaskAccess.Caller caller = qr.requireAdmin();
+        List<HomeImportRow> input = request == null || request.rows() == null ? List.of() : request.rows();
+        if (input.isEmpty()) {
+            throw new CustomException("올릴 줄이 없어요. 어르신 이름과 주소를 적어 주세요", HttpStatus.BAD_REQUEST);
+        }
+        if (input.size() > IMPORT_MAX_ROWS) {
+            throw new CustomException("한 번에 " + IMPORT_MAX_ROWS + "줄까지 올려 주세요", HttpStatus.BAD_REQUEST);
+        }
+        requireKakao();
+        boolean save = request.save() != null && request.save();
+        boolean overwrite = request.overwrite() != null && request.overwrite();
+        Long companyId = caller.companyId();
+        Map<String, List<Elderly>> byName = new HashMap<>();
+        for (Elderly e : elders(companyId)) {
+            byName.computeIfAbsent(nameKey(e.getName()), k -> new ArrayList<>()).add(e);
+        }
+        Map<Long, ElderHomeLocation> located = homeRepository.findByCompanyId(companyId).stream()
+                .collect(Collectors.toMap(ElderHomeLocation::getElderlyId, Function.identity()));
+        AttendanceSite site = siteRepository.findByCompanyId(companyId).orElse(null);
+        Map<String, Optional<KakaoLocalClient.Place>> found = new HashMap<>();
+        Set<Long> seen = new HashSet<>();
+        List<HomeImportResult> out = new ArrayList<>();
+        int ok = 0, skipped = 0, failed = 0, saved = 0;
+        for (int i = 0; i < input.size(); i++) {
+            HomeImportRow r = input.get(i);
+            int rowNo = r == null || r.row() == null ? i + 1 : r.row();
+            String name = r == null || r.name() == null ? "" : r.name().trim();
+            String address = normalize(r == null ? null : r.address());
+            List<Elderly> matches = byName.getOrDefault(nameKey(name), List.of());
+            if (name.isEmpty() || matches.isEmpty()) {
+                failed++;
+                out.add(result(rowNo, name, address, "NO_ELDER", null, null, false, false, 0));
+                continue;
+            }
+            if (matches.size() > 1) {
+                failed++;
+                out.add(result(rowNo, name, address, "DUPLICATE_NAME", null, null, false, false, matches.size()));
+                continue;
+            }
+            Elderly elder = matches.get(0);
+            if (!seen.add(elder.getId())) {
+                skipped++;
+                out.add(result(rowNo, name, address, "DUPLICATE_ROW", elder, null, false, false, 0));
+                continue;
+            }
+            if (address.isEmpty()) {
+                failed++;
+                out.add(result(rowNo, name, address, "NO_ADDRESS", elder, null, false, false, 0));
+                continue;
+            }
+            ElderHomeLocation existing = located.get(elder.getId());
+            if (existing != null && !overwrite) {
+                skipped++;
+                out.add(result(rowNo, name, address, "ALREADY", elder, null, false, false, 0));
+                continue;
+            }
+            Optional<KakaoLocalClient.Place> hit = found.computeIfAbsent(address, kakao::geocode);
+            if (hit.isEmpty()) {
+                failed++;
+                out.add(result(rowNo, name, address, "NOT_FOUND", elder, null, false, false, 0));
+                continue;
+            }
+            KakaoLocalClient.Place place = hit.get();
+            if (atCenter(site, place.latitude(), place.longitude())) {
+                // 센터 주소를 적은 줄 — 센터 자리는 어르신 댁이 될 수 없다(댁 앞 등록과 같은 규칙)
+                failed++;
+                out.add(result(rowNo, name, address, "AT_CENTER", elder, place, false, false, 0));
+                continue;
+            }
+            ok++;
+            boolean replaced = existing != null;
+            if (save) {
+                ElderHomeLocation home = existing != null ? existing
+                        : new ElderHomeLocation(elder.getId(), companyId);
+                home.place(place.latitude(), place.longitude(), ElderHomeLocation.ADDRESS, caller.name(), qr.now());
+                located.put(elder.getId(), homeRepository.save(home));
+                if (address.length() <= ADDRESS_MAX && elder.fillHomeAddressNameIfEmpty(address)) {
+                    elderRepository.save(elder);
+                }
+                saved++;
+            }
+            out.add(result(rowNo, name, address, "OK", elder, place, replaced, save, 0));
+        }
+        return new HomeImport(save, input.size(), ok, skipped, failed, saved, out);
+    }
+
+    private static HomeImportResult result(int row, String name, String address, String code, Elderly elder,
+                                           KakaoLocalClient.Place place, boolean replaced, boolean saved,
+                                           int sameName) {
+        return new HomeImportResult(row, name, address, code, elder == null ? null : elder.getId(),
+                elder == null ? null : elder.getName(), place == null ? null : place.label(),
+                place == null ? null : place.latitude(), place == null ? null : place.longitude(), replaced, saved,
+                sameName);
+    }
+
+    /** 이름 맞추기 — 띄어쓰기와 끝의 '어르신'·'님'은 빼고 본다("김 순자 어르신" = "김순자") */
+    static String nameKey(String name) {
+        if (name == null) {
+            return "";
+        }
+        String key = name.replaceAll("\\s+", "");
+        key = key.replaceAll("(어르신|님)$", "");
+        return key;
     }
 
     @Transactional(readOnly = true)
