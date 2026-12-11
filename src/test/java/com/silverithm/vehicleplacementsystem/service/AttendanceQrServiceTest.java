@@ -530,17 +530,32 @@ class AttendanceQrServiceTest {
     }
 
     @Test
-    @DisplayName("퇴근 직후(30분 안) 다시 찍으면 새 출근이 아니라 퇴근을 옮길지 되묻는다")
-    void rescanRightAfterCheckOutMovesCheckOut() {
+    @DisplayName("퇴근 바로 뒤에 다시 찍어도 기다리는 시간 없이 새 출근이 된다 — 퇴근 시각을 옮기는 일은 관리자가 고친다")
+    void rescanRightAfterCheckOutStartsNewPeriod() {
+        at(kst(9, 0));
+        scan("AUTO", LAT, LNG, 10);
+        at(kst(10, 0));
+        scan("CHECK_OUT", LAT, LNG, 10);
+        at(kst(10, 5));
+        QrCheckResponse again = scan("AUTO", LAT, LNG, 10);
+        assertThat(again.result()).isEqualTo("CHECK_IN");
+        assertThat(again.checkInTime()).isEqualTo("10:05");
+        assertThat(again.checkOutTime()).isNull();
+        var row = attendanceRepository.findByMemberIdAndDate(kim.getId(), LocalDate.of(2026, 11, 30)).orElseThrow();
+        assertThat(row.spans()).extracting(s -> s.in().toString()).containsExactly("09:00", "10:05");
+        assertThat(row.spans().get(0).out()).hasToString("10:00");
+    }
+
+    @Test
+    @DisplayName("퇴근한 뒤에 CHECK_OUT으로 오면(앱이 되물은 뒤) 여전히 마지막 퇴근을 옮긴다")
+    void checkOutAfterCheckOutMovesLastOut() {
         at(kst(9, 0));
         scan("AUTO", LAT, LNG, 10);
         at(kst(18, 0));
         scan("CHECK_OUT", LAT, LNG, 10);
         at(kst(18, 20));
-        QrCheckResponse ask = scan("AUTO", LAT, LNG, 10);
-        assertThat(ask.result()).isEqualTo("NEED_CONFIRM_CHECK_OUT");
-        assertThat(ask.checkInTime()).isEqualTo("09:00");
         QrCheckResponse moved = scan("CHECK_OUT", LAT, LNG, 10);
+        assertThat(moved.result()).isEqualTo("CHECK_OUT");
         assertThat(moved.checkOutTime()).isEqualTo("18:20");
         var row = attendanceRepository.findByMemberIdAndDate(kim.getId(), LocalDate.of(2026, 11, 30)).orElseThrow();
         assertThat(row.spans()).hasSize(1);

@@ -62,11 +62,6 @@ public class AttendanceQrService {
     public static final double MAX_ACCURACY_M = 150;
     private static final DateTimeFormatter HHMM = DateTimeFormatter.ofPattern("HH:mm");
     private static final SecureRandom RANDOM = new SecureRandom();
-    /**
-     * 퇴근한 뒤 이 시간(분) 안에 다시 찍으면 새 출근이 아니라 '퇴근 다시 찍기'로 본다 — 되묻고 퇴근 시각을 옮긴다.
-     * 그보다 늦게 찍으면 새 근무 구간(오후 근무)을 연다(2026-12-11, 하루 두 번 출퇴근).
-     */
-    public static final int RESCAN_GRACE_MINUTES = 30;
     /** 관리자가 손으로 넣을 수 있는 하루 구간 수 */
     static final int MAX_PERIODS = 10;
 
@@ -239,8 +234,8 @@ public class AttendanceQrService {
      *   <li>근무 중(마지막 구간에 퇴근 없음)이면 AUTO는 아무것도 쓰지 않고 NEED_CONFIRM_CHECK_OUT(되물은 뒤
      *       CHECK_OUT으로 다시 온다), CHECK_OUT은 그 구간의 퇴근.</li>
      *   <li>퇴근한 뒤 CHECK_OUT은 마지막 퇴근을 옮긴다(나중 값이 이긴다).</li>
-     *   <li>퇴근한 뒤 AUTO는 {@link #RESCAN_GRACE_MINUTES}분 안이면 '퇴근 다시 찍기'로 보고 NEED_CONFIRM_CHECK_OUT,
-     *       그보다 늦으면 새 구간을 열어 CHECK_IN(오전·오후로 나눠 일하는 운전원).</li>
+     *   <li>퇴근한 뒤 AUTO는 곧바로 새 구간을 열어 CHECK_IN(오전·오후로 나눠 일하는 운전원, 2026-12-11).
+     *       퇴근 시각을 고치는 일은 관리자가 고치기 창에서 한다.</li>
      * </ul>
      */
     Recorded record(Person person, LocalDateTime now, boolean wantsCheckOut, String method, Integer distance,
@@ -249,11 +244,8 @@ public class AttendanceQrService {
         LocalTime minute = now.toLocalTime().withSecond(0).withNano(0);
         EmployeeAttendance row = rowOf(person, today);
         EmployeeAttendance.Span current = row == null ? null : row.currentSpan();
-        if (current != null && !wantsCheckOut) {
-            boolean justLeft = current.out() != null && withinGrace(current.out(), minute);
-            if (current.open() || justLeft) {
-                return new Recorded("NEED_CONFIRM_CHECK_OUT", row);
-            }
+        if (current != null && current.open() && !wantsCheckOut) {
+            return new Recorded("NEED_CONFIRM_CHECK_OUT", row);
         }
         if (row == null) {
             row = newRow(person, today);
@@ -264,12 +256,6 @@ public class AttendanceQrService {
         }
         row.recordCheckOut(minute, method, distance, elderlyId);
         return new Recorded("CHECK_OUT", attendanceRepository.save(row));
-    }
-
-    /** 퇴근 직후(유예 시간 안)인가 — 퇴근이 지금보다 뒤로 적혀 있으면(손으로 고친 값) 되묻는 쪽으로 본다 */
-    static boolean withinGrace(LocalTime out, LocalTime now) {
-        long gap = java.time.Duration.between(out, now).toMinutes();
-        return gap < RESCAN_GRACE_MINUTES;
     }
 
     /** 지금(마지막) 구간의 출근 — 앱이 "출근은 오후 4:00였어요"처럼 보여 준다 */
