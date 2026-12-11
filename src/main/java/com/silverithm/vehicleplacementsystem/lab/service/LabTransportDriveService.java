@@ -5,6 +5,7 @@ import static com.silverithm.vehicleplacementsystem.lab.service.LabTransportAtte
 import static com.silverithm.vehicleplacementsystem.lab.service.LabTransportAttendSupport.hhmm;
 import static com.silverithm.vehicleplacementsystem.lab.service.LabTransportAttendSupport.validCoord;
 
+import com.silverithm.vehicleplacementsystem.service.AttendanceQrService;
 import com.silverithm.vehicleplacementsystem.entity.AttendanceStatus;
 import com.silverithm.vehicleplacementsystem.entity.EmployeeAttendance;
 import com.silverithm.vehicleplacementsystem.entity.Member;
@@ -417,8 +418,9 @@ public class LabTransportDriveService {
     }
 
     /**
-     * 성공 판정을 출퇴근에 반영한다. IN은 오늘 출근이 없을 때만(이미 있으면 ALREADY_IN, 아무것도 안 바꾼다),
-     * OUT은 나중 값이 이긴다(출근 행이 없으면 행을 만든다). 사진은 반영이 확정된 뒤에만 저장한다.
+     * 성공 판정을 출퇴근에 반영한다. IN은 지금 근무 중이 아닐 때만 새 근무 구간을 연다(근무 중이면 ALREADY_IN,
+     * 아무것도 안 바꾼다 — 퇴근한 뒤 IN은 오후 근무처럼 두 번째 구간), OUT은 마지막 구간의 퇴근이고 나중 값이 이긴다
+     * (출근 행이 없으면 행을 만든다). 사진은 반영이 확정된 뒤에만 저장한다.
      */
     private CheckResult commit(Ctx c, LabTransportCheck row, Integer distance, String detail, byte[] photo,
                                String code, Nearest nearest) {
@@ -427,7 +429,7 @@ public class LabTransportDriveService {
         LocalTime minute = now.toLocalTime().withSecond(0).withNano(0);
         boolean in = "IN".equals(row.getMode());
         EmployeeAttendance att = attendanceRepository.findByMemberIdAndDate(c.memberId(), today).orElse(null);
-        if (in && att != null && att.getCheckInTime() != null) {
+        if (in && att != null && att.isWorking()) {
             return fail(c, row, "ALREADY_IN", distance, detail, nearest);
         }
         if (photo != null) {
@@ -441,7 +443,7 @@ public class LabTransportDriveService {
             att = new EmployeeAttendance(c.member(), c.member().getCompany(), today, AttendanceStatus.PRESENT);
         }
         if (in) {
-            att.recordCheckIn(minute, code, distance);
+            att.startPeriod(minute, code, distance, null);
         } else {
             att.recordCheckOut(minute, code, distance);
         }
@@ -456,8 +458,7 @@ public class LabTransportDriveService {
         EmployeeAttendance att = attendanceRepository
                 .findByMemberIdAndDate(c.memberId(), row.getCheckedAt().toLocalDate()).orElse(null);
         return new CheckResult(code, row.getMode(), hhmm(row.getCheckedAt()), distance, detail,
-                att == null ? null : hhmm(att.getCheckInTime()), att == null ? null : hhmm(att.getCheckOutTime()),
-                nearest);
+                AttendanceQrService.currentIn(att), AttendanceQrService.currentOut(att), nearest);
     }
 
     // ───────────── 어르신 댁 등록 ─────────────

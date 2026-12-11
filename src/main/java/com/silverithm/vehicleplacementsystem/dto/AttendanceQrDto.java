@@ -24,15 +24,33 @@ public final class AttendanceQrDto {
                                   String checkInTime, String checkOutTime) {
     }
 
+    /**
+     * 하루 안의 근무 구간 하나(2026-12-11, 하루 두 번 출퇴근). in·out은 "HH:mm", minutes는 둘 다 있을 때 일한 분.
+     * Place·ElderName은 HOME일 때만 찬다.
+     */
+    public record PeriodView(String in, String out, String inMethod, String outMethod, String inPlace,
+                             String outPlace, String inElderName, String outElderName, Integer minutes) {
+    }
+
+    /** 관리자가 넣는 구간 하나 — "HH:mm" */
+    public record PeriodInput(String checkInTime, String checkOutTime) {
+    }
+
     /** 하루 기록. Place는 "김순자 어르신 댁"(그대로 보여 줄 문장), ElderName은 "김순자" — HOME일 때만 찬다 */
+    /**
+     * checkIn*·checkOut*는 하루 요약(첫 출근 · 마지막 퇴근, 근무 중이면 퇴근 비움) — 옛 앱이 그대로 읽는다.
+     * periods는 구간 전부, workedMinutes는 다 찍힌 구간들의 합.
+     */
     public record DayRecord(String date, String checkInTime, String checkOutTime, String checkInMethod,
                             String checkOutMethod, String checkInPlace, String checkOutPlace,
-                            String checkInElderName, String checkOutElderName) {
+                            String checkInElderName, String checkOutElderName, List<PeriodView> periods,
+                            Integer workedMinutes) {
     }
 
     public record TodayRecord(String date, String checkInTime, String checkOutTime, String checkInMethod,
                               String checkOutMethod, String checkInPlace, String checkOutPlace,
-                              String checkInElderName, String checkOutElderName) {
+                              String checkInElderName, String checkOutElderName, List<PeriodView> periods,
+                              Integer workedMinutes) {
     }
 
     /** 이 사람이 쓸 수 있는 출퇴근 방식 — home은 기관이 어르신 댁 출퇴근을 켰을 때(모든 직원·관리자) */
@@ -52,7 +70,8 @@ public final class AttendanceQrDto {
                            String checkOutMethod, Integer checkOutDistanceM, String vacation, String note,
                            String personId, boolean admin,
                            String checkInPlace, String checkOutPlace,
-                           String checkInElderName, String checkOutElderName) {
+                           String checkInElderName, String checkOutElderName,
+                           List<PeriodView> periods, Integer workedMinutes) {
     }
 
     /** method: QR | HOME. HOME이면 elderName·place는 가장 가까운 어르신 */
@@ -64,23 +83,34 @@ public final class AttendanceQrDto {
     }
 
     public record MonthDay(String in, String out, String inMethod, String outMethod, String inPlace,
-                           String outPlace, String inElderName, String outElderName) {
+                           String outPlace, String inElderName, String outElderName, List<PeriodView> periods,
+                           Integer workedMinutes) {
     }
 
+    /** workedMinutes는 그달 다 찍힌 구간들의 합 */
     public record MonthMember(Long memberId, String name, String position, int workedDays,
-                              Map<String, MonthDay> days, String personId, boolean admin) {
+                              Map<String, MonthDay> days, String personId, boolean admin, int workedMinutes) {
     }
 
     public record Monthly(String month, List<MonthMember> members) {
     }
 
-    /** memberId 또는 personId("admin_3")로 사람을 정한다 */
+    /**
+     * memberId 또는 personId("admin_3")로 사람을 정한다.
+     * periods가 오면 그날 구간을 통째로 그것으로 바꾸고(빈 목록이면 다 지운다), 없으면 옛 방식대로
+     * checkInTime은 첫 출근, checkOutTime은 마지막 퇴근을 고친다.
+     */
     public record RecordInput(Long memberId, String date, String checkInTime, String checkOutTime, String note,
-                              String personId) {
+                              String personId, List<PeriodInput> periods) {
+        public RecordInput(Long memberId, String date, String checkInTime, String checkOutTime, String note,
+                           String personId) {
+            this(memberId, date, checkInTime, checkOutTime, note, personId, null);
+        }
     }
 
     public record RecordView(Long memberId, String date, String checkInTime, String checkOutTime,
-                             String checkInMethod, String checkOutMethod, String note, String personId) {
+                             String checkInMethod, String checkOutMethod, String note, String personId,
+                             List<PeriodView> periods, Integer workedMinutes) {
     }
 
     // ───────────── 어르신 댁 출퇴근 ─────────────

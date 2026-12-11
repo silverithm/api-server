@@ -242,6 +242,24 @@ class LabTransportAttendServiceTest {
         assertThat(lastCheck().getResult()).isEqualTo("ALREADY_IN");
     }
 
+    // 퇴근한 뒤 다시 IN이면 두 번째 근무 구간이 열린다(오전·오후 운전원, 2026-12-11)
+    @Test
+    void checkInAfterCheckOutOpensSecondPeriod() {
+        designate(kim);
+        assertThat(check("FREE", "IN", null, null, null).result()).isEqualTo("CHECK_IN");
+        at(11, 0);
+        assertThat(check("FREE", "OUT", null, null, null).result()).isEqualTo("CHECK_OUT");
+        at(15, 30);
+        CheckResult pm = check("FREE", "IN", null, null, null);
+        assertThat(pm.result()).isEqualTo("CHECK_IN");
+        assertThat(pm.checkInTime()).isEqualTo("15:30");
+        assertThat(pm.checkOutTime()).isNull();
+        EmployeeAttendance a = today(kim);
+        assertThat(a.spans()).hasSize(2);
+        assertThat(a.isWorking()).isTrue();
+        assertThat(a.getCheckInTime()).hasToString("09:03");
+    }
+
     // 퇴근은 나중 값이 이기고, 출근 행이 없어도 행이 만들어진다
     @Test
     void checkOutOverwritesAndCreatesRow() {

@@ -76,6 +76,8 @@ public class DemoTeardownService {
                 "SELECT s.id FROM Schedule s WHERE s.company.id = :companyId", companyId);
         deleteByCompany("Schedule", companyId);
         deleteByCompany("ScheduleLabel", companyId);
+        deleteWhereParentIn("EmployeeAttendancePeriod", "attendance",
+                "SELECT a.id FROM EmployeeAttendance a WHERE a.company.id = :companyId", companyId);
         deleteByCompany("EmployeeAttendance", companyId);
         deleteByCompany("ElderAttendance", companyId);
         deleteByCompany("VacationRequest", companyId);
