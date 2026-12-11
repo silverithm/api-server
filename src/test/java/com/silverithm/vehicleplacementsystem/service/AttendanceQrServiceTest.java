@@ -364,10 +364,11 @@ class AttendanceQrServiceTest {
                 "memberId", "name", "position", "team", "teams", "checkInTime", "checkInMethod", "checkInDistanceM",
                 "checkOutTime", "checkOutMethod", "checkOutDistanceM", "vacation", "note",
                 "personId", "admin", "checkInPlace", "checkOutPlace", "checkInElderName",
-                "checkOutElderName");
+                "checkOutElderName", "periods", "workedMinutes");
         var monthly = mapper.readTree(mapper.writeValueAsString(service.monthly("2026-11")));
         assertThat(monthly.get("members").get(0).fieldNames()).toIterable()
-                .containsExactlyInAnyOrder("memberId", "name", "position", "workedDays", "days", "personId", "admin");
+                .containsExactlyInAnyOrder("memberId", "name", "position", "workedDays", "days", "personId", "admin",
+                        "workedMinutes");
         asMember(kim);
         var me = mapper.readTree(mapper.writeValueAsString(service.myRecords("2026-11")));
         assertThat(me.fieldNames()).toIterable().containsExactlyInAnyOrder("today", "records", "ways", "admin");
@@ -375,10 +376,13 @@ class AttendanceQrServiceTest {
                 .containsExactlyInAnyOrder("qr", "home", "homeRadiusM", "homeRegister");
         assertThat(me.get("records").get(0).fieldNames()).toIterable().containsExactlyInAnyOrder(
                 "date", "checkInTime", "checkOutTime", "checkInMethod", "checkOutMethod", "checkInPlace",
-                "checkOutPlace", "checkInElderName", "checkOutElderName");
+                "checkOutPlace", "checkInElderName", "checkOutElderName", "periods", "workedMinutes");
         assertThat(me.get("today").fieldNames()).toIterable().containsExactlyInAnyOrder(
                 "date", "checkInTime", "checkOutTime", "checkInMethod", "checkOutMethod", "checkInPlace",
-                "checkOutPlace", "checkInElderName", "checkOutElderName");
+                "checkOutPlace", "checkInElderName", "checkOutElderName", "periods", "workedMinutes");
+        assertThat(me.get("today").get("periods").get(0).fieldNames()).toIterable().containsExactlyInAnyOrder(
+                "in", "out", "inMethod", "outMethod", "inPlace", "outPlace", "inElderName", "outElderName",
+                "minutes");
     }
 
     @Test
@@ -452,5 +456,162 @@ class AttendanceQrServiceTest {
         static boolean isAdmin(DailyRow r) {
             return r.admin();
         }
+    }
+
+    // ───────── 하루 두 번 출퇴근(2026-12-11) ─────────
+
+    private java.time.Instant kst(int hour, int minute) {
+        return LocalDateTime.of(2026, 11, 30, hour, minute).atZone(AttendanceQrService.SEOUL).toInstant();
+    }
+
+    @Test
+    @DisplayName("오전 퇴근 뒤 오후에 찍으면 새 구간이 열린다 — 오전 기록은 그대로, 시간은 두 구간의 합")
+    void twoPeriodsADay() {
+        at(kst(8, 0));
+        assertThat(scan("AUTO", LAT, LNG, 10).result()).isEqualTo("CHECK_IN");
+        at(kst(10, 0));
+        assertThat(scan("AUTO", LAT, LNG, 10).result()).isEqualTo("NEED_CONFIRM_CHECK_OUT");
+        assertThat(scan("CHECK_OUT", LAT, LNG, 10).result()).isEqualTo("CHECK_OUT");
+
+        at(kst(16, 0));
+        QrCheckResponse pm = scan("AUTO", LAT, LNG, 10);
+        assertThat(pm.result()).isEqualTo("CHECK_IN");
+        assertThat(pm.checkInTime()).isEqualTo("16:00"); // 지금 구간의 출근
+        assertThat(pm.checkOutTime()).isNull();
+
+        at(kst(17, 50));
+        QrCheckResponse ask = scan("AUTO", LAT, LNG, 10);
+        assertThat(ask.result()).isEqualTo("NEED_CONFIRM_CHECK_OUT");
+        assertThat(ask.checkInTime()).isEqualTo("16:00");
+        QrCheckResponse out = scan("CHECK_OUT", LAT, LNG, 10);
+        assertThat(out.result()).isEqualTo("CHECK_OUT");
+        assertThat(out.checkInTime()).isEqualTo("16:00");
+        assertThat(out.checkOutTime()).isEqualTo("17:50");
+
+        em.flush();
+        em.clear();
+        var row = attendanceRepository.findByMemberIdAndDate(kim.getId(), LocalDate.of(2026, 11, 30)).orElseThrow();
+        assertThat(row.spans()).hasSize(2);
+        assertThat(row.getCheckInTime()).hasToString("08:00"); // 요약: 첫 출근
+        assertThat(row.getCheckOutTime()).hasToString("17:50"); // 요약: 마지막 퇴근
+        assertThat(row.workedMinutes()).isEqualTo(120 + 110);
+
+        asAdmin(company);
+        DailyRow d = service.daily("2026-11-30").rows().stream().filter(r -> "김요양".equals(r.name()))
+                .findFirst().orElseThrow();
+        assertThat(d.periods()).extracting(PeriodView::in).containsExactly("08:00", "16:00");
+        assertThat(d.periods()).extracting(PeriodView::out).containsExactly("10:00", "17:50");
+        assertThat(d.workedMinutes()).isEqualTo(230);
+        MonthMember mm = service.monthly("2026-11").members().stream().filter(x -> x.name().equals("김요양"))
+                .findFirst().orElseThrow();
+        assertThat(mm.workedDays()).isEqualTo(1);
+        assertThat(mm.workedMinutes()).isEqualTo(230);
+        assertThat(mm.days().get("2026-11-30").periods()).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("오후 구간 근무 중이면 오늘 요약의 퇴근은 비어 있다 — 옛 앱 카드가 '근무 중'으로 보인다")
+    void workingInSecondPeriod() {
+        at(kst(8, 0));
+        scan("AUTO", LAT, LNG, 10);
+        at(kst(10, 0));
+        scan("CHECK_OUT", LAT, LNG, 10);
+        at(kst(16, 0));
+        scan("AUTO", LAT, LNG, 10);
+        MyRecords me = service.myRecords("2026-11");
+        assertThat(me.today().checkInTime()).isEqualTo("08:00");
+        assertThat(me.today().checkOutTime()).isNull();
+        assertThat(me.today().periods()).hasSize(2);
+        assertThat(me.today().workedMinutes()).isEqualTo(120);
+        asAdmin(company);
+        Counts c = service.daily("2026-11-30").counts();
+        assertThat(c.checkedIn()).isEqualTo(1);
+        assertThat(c.checkedOut()).isZero();
+    }
+
+    @Test
+    @DisplayName("퇴근 바로 뒤에 다시 찍어도 기다리는 시간 없이 새 출근이 된다 — 퇴근 시각을 옮기는 일은 관리자가 고친다")
+    void rescanRightAfterCheckOutStartsNewPeriod() {
+        at(kst(9, 0));
+        scan("AUTO", LAT, LNG, 10);
+        at(kst(10, 0));
+        scan("CHECK_OUT", LAT, LNG, 10);
+        at(kst(10, 5));
+        QrCheckResponse again = scan("AUTO", LAT, LNG, 10);
+        assertThat(again.result()).isEqualTo("CHECK_IN");
+        assertThat(again.checkInTime()).isEqualTo("10:05");
+        assertThat(again.checkOutTime()).isNull();
+        var row = attendanceRepository.findByMemberIdAndDate(kim.getId(), LocalDate.of(2026, 11, 30)).orElseThrow();
+        assertThat(row.spans()).extracting(s -> s.in().toString()).containsExactly("09:00", "10:05");
+        assertThat(row.spans().get(0).out()).hasToString("10:00");
+    }
+
+    @Test
+    @DisplayName("퇴근한 뒤에 CHECK_OUT으로 오면(앱이 되물은 뒤) 여전히 마지막 퇴근을 옮긴다")
+    void checkOutAfterCheckOutMovesLastOut() {
+        at(kst(9, 0));
+        scan("AUTO", LAT, LNG, 10);
+        at(kst(18, 0));
+        scan("CHECK_OUT", LAT, LNG, 10);
+        at(kst(18, 20));
+        QrCheckResponse moved = scan("CHECK_OUT", LAT, LNG, 10);
+        assertThat(moved.result()).isEqualTo("CHECK_OUT");
+        assertThat(moved.checkOutTime()).isEqualTo("18:20");
+        var row = attendanceRepository.findByMemberIdAndDate(kim.getId(), LocalDate.of(2026, 11, 30)).orElseThrow();
+        assertThat(row.spans()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("구간 표가 생기기 전 행(요약 칸만 있음)도 구간 하나로 읽히고, 오후 출근이 두 번째 구간이 된다")
+    void legacyRowWithoutPeriods() {
+        var legacy = new com.silverithm.vehicleplacementsystem.entity.EmployeeAttendance(kim, company,
+                LocalDate.of(2026, 11, 30), com.silverithm.vehicleplacementsystem.entity.AttendanceStatus.PRESENT);
+        ReflectionTestUtils.setField(legacy, "checkInTime", java.time.LocalTime.of(8, 0));
+        ReflectionTestUtils.setField(legacy, "checkInMethod", "QR");
+        ReflectionTestUtils.setField(legacy, "checkOutTime", java.time.LocalTime.of(10, 0));
+        ReflectionTestUtils.setField(legacy, "checkOutMethod", "QR");
+        attendanceRepository.saveAndFlush(legacy);
+        em.clear();
+
+        at(kst(16, 0));
+        assertThat(scan("AUTO", LAT, LNG, 10).result()).isEqualTo("CHECK_IN");
+        em.flush();
+        em.clear();
+        var row = attendanceRepository.findByMemberIdAndDate(kim.getId(), LocalDate.of(2026, 11, 30)).orElseThrow();
+        assertThat(row.spans()).extracting(s -> s.in().toString()).containsExactly("08:00", "16:00");
+        assertThat(row.spans().get(0).inMethod()).isEqualTo("QR");
+        assertThat(row.getCheckOutTime()).isNull();
+    }
+
+    @Test
+    @DisplayName("관리자는 구간을 통째로 고친다 — 그대로인 칸은 방식이 남고, 바뀐 칸만 MANUAL")
+    void adminEditsPeriods() {
+        at(kst(8, 0));
+        scan("AUTO", LAT, LNG, 10);
+        at(kst(10, 0));
+        scan("CHECK_OUT", LAT, LNG, 10);
+        asAdmin(company);
+        RecordView v = service.saveRecord(new RecordInput(kim.getId(), "2026-11-30", null, null, "운전",
+                null, java.util.List.of(new PeriodInput("08:00", "10:00"), new PeriodInput("16:00", "18:00"))));
+        assertThat(v.periods()).hasSize(2);
+        assertThat(v.periods().get(0).inMethod()).isEqualTo("QR");
+        assertThat(v.periods().get(1).inMethod()).isEqualTo("MANUAL");
+        assertThat(v.checkInTime()).isEqualTo("08:00");
+        assertThat(v.checkOutTime()).isEqualTo("18:00");
+        assertThat(v.workedMinutes()).isEqualTo(240);
+        assertThat(v.note()).isEqualTo("운전");
+
+        // 옛 화면(구간 없이 출근·퇴근 하나)으로 퇴근만 고치면 마지막 구간의 퇴근이 바뀐다
+        RecordView legacy = service.saveRecord(new RecordInput(kim.getId(), "2026-11-30", "08:00", "18:30", null, null));
+        assertThat(legacy.periods()).extracting(PeriodView::out).containsExactly("10:00", "18:30");
+
+        // 구간을 빈 목록으로 보내면 그날 기록이 다 지워진다
+        RecordView cleared = service.saveRecord(new RecordInput(kim.getId(), "2026-11-30", null, null, null, null,
+                java.util.List.of()));
+        assertThat(cleared.periods()).isEmpty();
+        assertThat(cleared.checkInTime()).isNull();
+
+        assertThatThrownBy(() -> service.saveRecord(new RecordInput(kim.getId(), "2026-11-30", null, null, null, null,
+                java.util.List.of(new PeriodInput("8시", null))))).isInstanceOf(CustomException.class);
     }
 }

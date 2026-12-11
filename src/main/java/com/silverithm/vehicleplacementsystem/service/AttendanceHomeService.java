@@ -130,8 +130,7 @@ public class AttendanceHomeService {
         qr.log(person, now, lat, lng, accuracy, best, recorded.result(), "HOME", elderId);
         EmployeeAttendance row = recorded.row();
         return new HomeCheckResponse(recorded.result(), time, best, radius, elderId, name, placeOf(name),
-                AttendanceQrService.hhmm(row == null ? null : row.getCheckInTime()),
-                AttendanceQrService.hhmm(row == null ? null : row.getCheckOutTime()), canRegister);
+                AttendanceQrService.currentIn(row), AttendanceQrService.currentOut(row), canRegister);
     }
 
     private HomeCheckResponse reject(AttendanceQrService.Person person, LocalDateTime now, String time, String code,
@@ -140,8 +139,7 @@ public class AttendanceHomeService {
         qr.log(person, now, lat, lng, accuracy, distance, code, "HOME", elderId);
         EmployeeAttendance row = qr.rowOf(person, now.toLocalDate());
         return new HomeCheckResponse(code, time, distance, radius, elderId, name, placeOf(name),
-                AttendanceQrService.hhmm(row == null ? null : row.getCheckInTime()),
-                AttendanceQrService.hhmm(row == null ? null : row.getCheckOutTime()), canRegister);
+                AttendanceQrService.currentIn(row), AttendanceQrService.currentOut(row), canRegister);
     }
 
     // ───────────── 직원이 댁 앞에서 위치를 등록한다 ─────────────

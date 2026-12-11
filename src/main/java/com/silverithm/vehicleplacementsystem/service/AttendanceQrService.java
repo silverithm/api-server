@@ -62,6 +62,8 @@ public class AttendanceQrService {
     public static final double MAX_ACCURACY_M = 150;
     private static final DateTimeFormatter HHMM = DateTimeFormatter.ofPattern("HH:mm");
     private static final SecureRandom RANDOM = new SecureRandom();
+    /** 관리자가 손으로 넣을 수 있는 하루 구간 수 */
+    static final int MAX_PERIODS = 10;
 
     private final AttendanceSiteRepository siteRepository;
     private final AttendanceScanLogRepository scanLogRepository;
@@ -222,32 +224,59 @@ public class AttendanceQrService {
         log(member, now, request.latitude(), request.longitude(), request.accuracyM(), distance, recorded.result(),
                 "QR", null);
         return new QrCheckResponse(recorded.result(), time, distance, site.getRadiusM(), site.getAddressLabel(),
-                hhmm(row == null ? null : row.getCheckInTime()), hhmm(row == null ? null : row.getCheckOutTime()));
+                currentIn(row), currentOut(row));
     }
 
     /**
-     * 위치 판정을 통과한 한 번을 오늘 기록에 쓴다(QR·어르신 댁 공통).
-     * 출근 전이면 출근, 출근 뒤에 AUTO면 아무것도 쓰지 않고 NEED_CONFIRM_CHECK_OUT(되물은 뒤 CHECK_OUT으로 다시 온다),
-     * CHECK_OUT이면 퇴근(나중 값이 이긴다, 출근 행이 없으면 만든다).
+     * 위치 판정을 통과한 한 번을 오늘 기록에 쓴다(QR·어르신 댁 공통). 하루에 근무 구간이 여러 개일 수 있다.
+     * <ul>
+     *   <li>오늘 기록이 없으면 AUTO는 출근(CHECK_IN), CHECK_OUT은 출근 없이 퇴근.</li>
+     *   <li>근무 중(마지막 구간에 퇴근 없음)이면 AUTO는 아무것도 쓰지 않고 NEED_CONFIRM_CHECK_OUT(되물은 뒤
+     *       CHECK_OUT으로 다시 온다), CHECK_OUT은 그 구간의 퇴근.</li>
+     *   <li>퇴근한 뒤 CHECK_OUT은 마지막 퇴근을 옮긴다(나중 값이 이긴다).</li>
+     *   <li>퇴근한 뒤 AUTO는 곧바로 새 구간을 열어 CHECK_IN(오전·오후로 나눠 일하는 운전원, 2026-12-11).
+     *       퇴근 시각을 고치는 일은 관리자가 고치기 창에서 한다.</li>
+     * </ul>
      */
     Recorded record(Person person, LocalDateTime now, boolean wantsCheckOut, String method, Integer distance,
                     Long elderlyId) {
         LocalDate today = now.toLocalDate();
         LocalTime minute = now.toLocalTime().withSecond(0).withNano(0);
         EmployeeAttendance row = rowOf(person, today);
-        boolean alreadyIn = row != null && row.getCheckInTime() != null;
-        if (alreadyIn && !wantsCheckOut) {
+        EmployeeAttendance.Span current = row == null ? null : row.currentSpan();
+        if (current != null && current.open() && !wantsCheckOut) {
             return new Recorded("NEED_CONFIRM_CHECK_OUT", row);
         }
         if (row == null) {
             row = newRow(person, today);
         }
-        if (!alreadyIn && !wantsCheckOut) {
-            row.recordCheckIn(minute, method, distance, elderlyId);
+        if (!wantsCheckOut) {
+            row.startPeriod(minute, method, distance, elderlyId);
             return new Recorded("CHECK_IN", attendanceRepository.save(row));
         }
         row.recordCheckOut(minute, method, distance, elderlyId);
         return new Recorded("CHECK_OUT", attendanceRepository.save(row));
+    }
+
+    /** 지금(마지막) 구간의 출근 — 앱이 "출근은 오후 4:00였어요"처럼 보여 준다 */
+    public static String currentIn(EmployeeAttendance row) {
+        EmployeeAttendance.Span s = row == null ? null : row.currentSpan();
+        return s == null ? null : hhmm(s.in());
+    }
+
+    public static String currentOut(EmployeeAttendance row) {
+        EmployeeAttendance.Span s = row == null ? null : row.currentSpan();
+        return s == null ? null : hhmm(s.out());
+    }
+
+    /** 구간들을 화면용으로 */
+    static List<PeriodView> periodViews(EmployeeAttendance a, Map<Long, String> elders) {
+        if (a == null) {
+            return List.of();
+        }
+        return a.spans().stream().map(s -> new PeriodView(hhmm(s.in()), hhmm(s.out()), s.inMethod(), s.outMethod(),
+                place(elders, s.inElderlyId()), place(elders, s.outElderlyId()), elders.get(s.inElderlyId()),
+                elders.get(s.outElderlyId()), s.minutes())).toList();
     }
 
     /** 이 사람의 그날 기록(없으면 null) */
@@ -268,8 +297,7 @@ public class AttendanceQrService {
         log(member, now, request == null ? null : request.latitude(), request == null ? null : request.longitude(),
                 request == null ? null : request.accuracyM(), distance, result, "QR", null);
         EmployeeAttendance row = rowOf(member, now.toLocalDate());
-        return new QrCheckResponse(result, time, distance, radiusM, label,
-                hhmm(row == null ? null : row.getCheckInTime()), hhmm(row == null ? null : row.getCheckOutTime()));
+        return new QrCheckResponse(result, time, distance, radiusM, label, currentIn(row), currentOut(row));
     }
 
     /** 찍어 본 시도를 한 줄 남긴다(성공·실패 모두) */
@@ -322,7 +350,7 @@ public class AttendanceQrService {
                 .map(a -> new DayRecord(a.getDate().toString(), hhmm(a.getCheckInTime()), hhmm(a.getCheckOutTime()),
                         a.getCheckInMethod(), a.getCheckOutMethod(), place(names, a.getCheckInElderlyId()),
                         place(names, a.getCheckOutElderlyId()), names.get(a.getCheckInElderlyId()),
-                        names.get(a.getCheckOutElderlyId())))
+                        names.get(a.getCheckOutElderlyId()), periodViews(a, names), a.workedMinutes()))
                 .toList();
         TodayRecord todayRecord = new TodayRecord(today.toString(),
                 t == null ? null : hhmm(t.getCheckInTime()), t == null ? null : hhmm(t.getCheckOutTime()),
@@ -330,7 +358,8 @@ public class AttendanceQrService {
                 t == null ? null : place(names, t.getCheckInElderlyId()),
                 t == null ? null : place(names, t.getCheckOutElderlyId()),
                 t == null ? null : names.get(t.getCheckInElderlyId()),
-                t == null ? null : names.get(t.getCheckOutElderlyId()));
+                t == null ? null : names.get(t.getCheckOutElderlyId()),
+                periodViews(t, names), t == null ? null : t.workedMinutes());
         return new MyRecords(todayRecord, records, waysOf(person), person.admin());
     }
 
@@ -396,7 +425,8 @@ public class AttendanceQrService {
                     a == null ? null : place(elders, a.getCheckInElderlyId()),
                     a == null ? null : place(elders, a.getCheckOutElderlyId()),
                     a == null ? null : elders.get(a.getCheckInElderlyId()),
-                    a == null ? null : elders.get(a.getCheckOutElderlyId())));
+                    a == null ? null : elders.get(a.getCheckOutElderlyId()),
+                    periodViews(a, elders), a == null ? null : a.workedMinutes()));
         }
 
         Map<String, String> names = new LinkedHashMap<>();
@@ -465,8 +495,10 @@ public class AttendanceQrService {
     static Set<Long> elderIdsOf(Collection<EmployeeAttendance> rows) {
         Set<Long> ids = new HashSet<>();
         for (EmployeeAttendance a : rows) {
-            if (a.getCheckInElderlyId() != null) ids.add(a.getCheckInElderlyId());
-            if (a.getCheckOutElderlyId() != null) ids.add(a.getCheckOutElderlyId());
+            for (EmployeeAttendance.Span s : a.spans()) {
+                if (s.inElderlyId() != null) ids.add(s.inElderlyId());
+                if (s.outElderlyId() != null) ids.add(s.outElderlyId());
+            }
         }
         return ids;
     }
@@ -528,12 +560,14 @@ public class AttendanceQrService {
                     .put(a.getDate().toString(), new MonthDay(hhmm(a.getCheckInTime()), hhmm(a.getCheckOutTime()),
                             a.getCheckInMethod(), a.getCheckOutMethod(), place(elders, a.getCheckInElderlyId()),
                             place(elders, a.getCheckOutElderlyId()), elders.get(a.getCheckInElderlyId()),
-                            elders.get(a.getCheckOutElderlyId())));
+                            elders.get(a.getCheckOutElderlyId()), periodViews(a, elders), a.workedMinutes()));
         }
         List<MonthMember> result = peopleOf(company, members).stream().map(p -> {
             Map<String, MonthDay> mine = days.getOrDefault(p.key(), Map.of());
             int worked = (int) mine.values().stream().filter(d -> d.in() != null || d.out() != null).count();
-            return new MonthMember(p.memberId(), p.name(), p.position(), worked, mine, p.key(), p.admin());
+            int minutes = mine.values().stream().map(MonthDay::workedMinutes).filter(Objects::nonNull)
+                    .mapToInt(Integer::intValue).sum();
+            return new MonthMember(p.memberId(), p.name(), p.position(), worked, mine, p.key(), p.admin(), minutes);
         }).toList();
         return new Monthly(ym.toString(), result);
     }
@@ -554,19 +588,41 @@ public class AttendanceQrService {
         EmployeeAttendance found = rowOf(person, date);
         EmployeeAttendance row = found != null ? found : newRow(person, date);
         // 시간이 그대로면 방식·어르신 댁도 그대로 둔다 — 메모만 고쳐도 'QR'이 '직접 입력'으로 바뀌지 않게
-        if (!Objects.equals(in, row.getCheckInTime())) {
-            row.recordCheckIn(in, in == null ? null : "MANUAL", null, null);
-        }
-        if (!Objects.equals(out, row.getCheckOutTime())) {
-            row.recordCheckOut(out, out == null ? null : "MANUAL", null, null);
+        if (input.periods() != null) {
+            List<EmployeeAttendance.Times> times = new ArrayList<>();
+            for (PeriodInput p : input.periods()) {
+                if (p == null) {
+                    continue;
+                }
+                LocalTime pin = parseTime(p.checkInTime());
+                LocalTime pout = parseTime(p.checkOutTime());
+                if (pin != null || pout != null) {
+                    times.add(new EmployeeAttendance.Times(pin, pout));
+                }
+            }
+            if (times.size() > MAX_PERIODS) {
+                throw new CustomException("하루 근무 구간은 " + MAX_PERIODS + "개까지 넣을 수 있어요", HttpStatus.BAD_REQUEST);
+            }
+            row.replacePeriods(times);
+        } else if (in == null && out == null) {
+            // 옛 화면에서 둘 다 비우면 그날 기록을 다 지운다(구간이 여러 개여도)
+            row.replacePeriods(List.of());
+        } else {
+            if (!Objects.equals(in, row.getCheckInTime())) {
+                row.recordCheckIn(in, in == null ? null : "MANUAL", null, null);
+            }
+            if (!Objects.equals(out, row.getCheckOutTime())) {
+                row.recordCheckOut(out, out == null ? null : "MANUAL", null, null);
+            }
         }
         if (input.note() != null) {
             row.updateNote(trimToNull(input.note(), 500));
         }
         EmployeeAttendance saved = attendanceRepository.save(row);
+        Map<Long, String> elders = elderNames(caller.company().getId(), elderIdsOf(List.of(saved)));
         return new RecordView(person.memberId(), date.toString(), hhmm(saved.getCheckInTime()),
                 hhmm(saved.getCheckOutTime()), saved.getCheckInMethod(), saved.getCheckOutMethod(), saved.getNote(),
-                person.key());
+                person.key(), periodViews(saved, elders), saved.workedMinutes());
     }
 
     // ───────────── 도우미 ─────────────
