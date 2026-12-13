@@ -70,13 +70,25 @@ public final class ApprovalDocSupport {
                 throw new ApprovalDocException(400, "DOC_REQUIRED", "‘" + label + "’을 입력해 주세요");
             });
         }
-        return new PreparedBody(wrapRequestBody(html), ApprovalDocSanitizer.extractText(html), html);
+        String orientation = root.has("__o") && root.get("__o").isTextual() ? root.get("__o").asText() : null;
+        return new PreparedBody(wrapRequestBody(html, orientation), ApprovalDocSanitizer.extractText(html), html);
     }
 
+    /** 문서형 요청 행의 form_data 에 두는 표식 — 본문은 approval_request_doc_bodies 에 있다 */
+    public static final String BODY_MARKER = "{\"__v\":1,\"__body\":1}";
+
     public static String wrapRequestBody(String html) {
+        return wrapRequestBody(html, null);
+    }
+
+    /** @param orientation portrait | landscape — 그 외는 버린다(가로 문서의 방향 유지용 __o) */
+    public static String wrapRequestBody(String html, String orientation) {
         ObjectNode out = MAPPER.createObjectNode();
         out.put("__v", 1);
         out.put("__doc", html);
+        if ("portrait".equals(orientation) || "landscape".equals(orientation)) {
+            out.put("__o", orientation);
+        }
         return out.toString();
     }
 

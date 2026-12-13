@@ -54,6 +54,10 @@ public class MeetingMinutesApprovalBridgeService {
     private final DocumentNumberCounterRepository docNumberCounterRepository;
     private final ObjectMapper objectMapper;
 
+    /** 문서형 본문 저장소 — 없으면(수동 생성하는 시험) form_data 에 그대로 둔다 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApprovalDocBodyStore docBodies;
+
     public void registerToApprovalBox(MeetingMinutes minutes) {
         Company company = minutes.getCompany();
         // 문서형 양식이 켜져 있고 회의록 연동 키가 달린 양식이 있으면 그 양식에 채운다. 없으면 지금까지와 같다.
@@ -61,9 +65,14 @@ public class MeetingMinutesApprovalBridgeService {
         ApprovalTemplate template = docTemplate != null ? docTemplate : resolveTemplate(company);
         String docText = null;
         String formData;
+        String docBodyJson = null;
         if (docTemplate != null) {
             String filled = buildDocHtml(minutes, docTemplate);
             formData = ApprovalDocSupport.wrapRequestBody(filled);
+            if (docBodies != null) {
+                docBodyJson = formData;
+                formData = ApprovalDocSupport.BODY_MARKER;
+            }
             docText = ApprovalDocSanitizer.extractText(filled);
         } else {
             formData = buildFormData(minutes, template);
@@ -89,6 +98,9 @@ public class MeetingMinutesApprovalBridgeService {
         allocateDocNumber(entity);
 
         ApprovalRequest saved = requestRepository.save(entity);
+        if (docBodyJson != null) {
+            docBodies.save(saved.getId(), docBodyJson);
+        }
         minutes.setApprovalRequest(saved);
 
         log.info("[MeetingMinutes] 결재함 등록: minutesId={}, approvalRequestId={}, docNumber={}",

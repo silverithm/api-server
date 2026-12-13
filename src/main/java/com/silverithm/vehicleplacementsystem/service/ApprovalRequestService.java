@@ -73,6 +73,24 @@ public class ApprovalRequestService {
     private final ApprovalViewerResolver viewerResolver;
     private final PositionRepository positionRepository;
 
+    /**
+     * 문서형 본문 저장소 — 있으면 본문을 요청 행과 따로 두어 목록 조회가 큰 본문을 읽지 않는다.
+     * 없으면(수동 생성하는 시험) 예전처럼 form_data 에 그대로 둔다.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApprovalDocBodyStore docBodies;
+
+    /** 문서형 요청의 본문 JSON. 따로 저장된 게 없으면 form_data(옛 방식) */
+    private String docBodyOf(ApprovalRequest request) {
+        if (docBodies != null) {
+            String body = docBodies.load(request.getId());
+            if (body != null) {
+                return body;
+            }
+        }
+        return request.getFormData();
+    }
+
     /** 대분류가 비어 있는(미분류) 문서만 보고 싶을 때 쓰는 값 */
     public static final String UNCATEGORIZED_FILTER = "__NONE__";
 
@@ -259,7 +277,7 @@ public class ApprovalRequestService {
             row.put("requesterName", r.getRequesterName());
             row.put("createdAt", r.getCreatedAt());
             if (ApprovalDocSupport.isDocRequest(r)) {
-                row.put("formData", docClient ? r.getFormData() : "{\"__blocked\":true}");
+                row.put("formData", docClient ? docBodyOf(r) : "{\"__blocked\":true}");
             }
             result.add(row);
         }
@@ -288,12 +306,14 @@ public class ApprovalRequestService {
         // 문서형(doc) 양식 — 본문을 소독하고 검색용 글자를 뽑는다. 상신이면 필수 칸도 본다.
         String formData = dto.getFormData();
         String docText = null;
+        String docBodyJson = null;
         if (ApprovalDocSupport.isDocTemplate(template)) {
             if (!company.isApprovalDocEnabled()) {
                 throw ApprovalDocException.disabled();   // 운영자가 문서형을 끈 기관은 새 문서형 기안을 시작할 수 없다
             }
             ApprovalDocSupport.PreparedBody body = ApprovalDocSupport.prepareRequestBody(formData, !asDraft);
-            formData = body.formData();
+            docBodyJson = body.formData();
+            formData = docBodies != null ? ApprovalDocSupport.BODY_MARKER : body.formData();
             docText = body.docText();
         }
 
@@ -322,6 +342,9 @@ public class ApprovalRequestService {
         applyViewers(request, template, dto.getViewers());
 
         ApprovalRequest saved = requestRepository.save(request);
+        if (docBodyJson != null && docBodies != null) {
+            docBodies.save(saved.getId(), docBodyJson);
+        }
         log.info("[ApprovalRequest] 결재 요청 {}: id={}, title={}, requester={}, 결재선={}단계",
                 asDraft ? "임시저장" : "생성",
                 saved.getId(), saved.getTitle(), requesterName, saved.getSteps().size());
@@ -383,7 +406,7 @@ public class ApprovalRequestService {
         boolean isDoc = ApprovalDocSupport.isDocRequest(request);
         if (isDoc && dto == null) {
             // 본문을 새로 받지 않아도 저장돼 있는 본문의 필수 칸은 상신 때 다시 본다
-            ApprovalDocSanitizer.firstEmptyRequiredLabel(ApprovalDocSupport.readStoredHtml(request.getFormData()))
+            ApprovalDocSanitizer.firstEmptyRequiredLabel(ApprovalDocSupport.readStoredHtml(docBodyOf(request)))
                     .ifPresent(label -> {
                         throw new ApprovalDocException(400, "DOC_REQUIRED", "‘" + label + "’을 입력해 주세요");
                     });
@@ -477,7 +500,12 @@ public class ApprovalRequestService {
     /** 문서형 본문을 소독해 저장하고 doc_text를 갱신한다 (번호는 gateDocRev가 이미 올렸다) */
     private void applyDocBody(ApprovalRequest request, String formData, boolean submit) {
         ApprovalDocSupport.PreparedBody body = ApprovalDocSupport.prepareRequestBody(formData, submit);
-        request.setFormData(body.formData());
+        if (docBodies != null) {
+            docBodies.save(request.getId(), body.formData());
+            request.setFormData(ApprovalDocSupport.BODY_MARKER);
+        } else {
+            request.setFormData(body.formData());
+        }
         request.setDocText(body.docText());
     }
 
@@ -838,6 +866,9 @@ public class ApprovalRequestService {
         }
         requireDeletableUnderRetention(request);
 
+        if (docBodies != null) {
+            docBodies.delete(id);
+        }
         requestRepository.deleteById(id);
         log.info("[ApprovalRequest] 결재 요청 삭제: id={}, status={}, by={}",
                 id, request.getStatus(), caller != null ? caller.legacyId() : "unknown");
@@ -1294,7 +1325,7 @@ public class ApprovalRequestService {
 
     /** 목록용 — 문서형 본문은 싣지 않는다(상세에서만). 칸 조립식은 toDTO와 같다 */
     private ApprovalRequestDTO toListDTO(ApprovalRequest request) {
-        ApprovalRequestDTO dto = toDTO(request);
+        ApprovalRequestDTO dto = toDTO(request, false);   // 목록은 문서형 본문을 읽지 않는다
         if (ApprovalDocSupport.isDocRequest(request)) {
             dto.setFormData(null);
         }
@@ -1303,9 +1334,16 @@ public class ApprovalRequestService {
 
     // DTO 변환 시 S3 URL로 변환
     private ApprovalRequestDTO toDTO(ApprovalRequest request) {
+        return toDTO(request, true);
+    }
+
+    private ApprovalRequestDTO toDTO(ApprovalRequest request, boolean withDocBody) {
         ApprovalRequestDTO dto = ApprovalRequestDTO.from(request);
         if (ApprovalDocSupport.isDocRequest(request)) {
             dto.setDocRev(request.getDocRev() == null ? 0 : request.getDocRev());
+            if (withDocBody && docBodies != null) {
+                dto.setFormData(docBodyOf(request));
+            }
         }
 
         // attachmentUrl이 상대경로인 경우 S3 URL로 변환

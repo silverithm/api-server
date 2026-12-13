@@ -82,6 +82,7 @@ class ApprovalDocFlowTest {
     @Autowired UserRepository userRepository;
     @Autowired DocumentNumberCounterRepository docNumberCounterRepository;
     @Autowired PositionRepository positionRepository;
+    @Autowired com.silverithm.vehicleplacementsystem.repository.ApprovalRequestDocBodyRepository docBodyRepository;
     @Autowired EntityManager em;
 
     ApprovalRequestService service;
@@ -121,6 +122,9 @@ class ApprovalDocFlowTest {
                 memberRepository, userRepository, accessService, docNumberCounterRepository,
                 mock(ResourceScopeGuard.class), mock(ApprovalViewerResolver.class), positionRepository);
 
+        // 운영과 같게 문서형 본문은 따로 저장한다
+        ReflectionTestUtils.setField(service, "docBodies", new ApprovalDocBodyStore(docBodyRepository));
+
         WorkTaskAccess callerAccess = mock(WorkTaskAccess.class);
         when(callerAccess.requireCaller()).thenReturn(new WorkTaskAccess.Caller("admin_3", "김원장", company, true));
         templateService = new ApprovalTemplateService(templateRepository, requestRepository, companyRepository,
@@ -136,6 +140,13 @@ class ApprovalDocFlowTest {
         } catch (Exception e) {
             return stored;
         }
+    }
+
+    /** 문서형 요청의 본문 — 따로 저장된 본문(없으면 form_data) */
+    String 본문(ApprovalRequest r) {
+        return docBodyRepository.findById(r.getId())
+                .map(com.silverithm.vehicleplacementsystem.entity.ApprovalRequestDocBody::getBody)
+                .orElse(r.getFormData());
     }
 
     void flush() {
@@ -272,7 +283,7 @@ class ApprovalDocFlowTest {
         assertThat(saved.getDocText()).isEqualTo("홍길동 병원 방문");
         assertThat(saved.getDocRev()).isZero();
         assertThat(dto.getDocRev()).isZero();
-        var body = json.readTree(원문(saved.getFormData()));
+        var body = json.readTree(원문(본문(saved)));
         assertThat(body.get("__v").asInt()).isEqualTo(1);
         assertThat(body.get("__doc").asText()).isEqualTo(표);
         assertThat(json.convertValue(dto, Map.class)).containsEntry("docRev", 0).doesNotContainKey("docBlockedMessage");
@@ -595,6 +606,7 @@ class ApprovalDocFlowTest {
 
         var bridge = new MeetingMinutesApprovalBridgeService(requestRepository, templateRepository,
                 docNumberCounterRepository, new ObjectMapper());
+        ReflectionTestUtils.setField(bridge, "docBodies", new ApprovalDocBodyStore(docBodyRepository));
         MeetingMinutes minutes = 회의록();
         bridge.registerToApprovalBox(minutes);
         flush();
@@ -602,7 +614,7 @@ class ApprovalDocFlowTest {
         ApprovalRequest r = minutes.getApprovalRequest();
         ApprovalRequest saved = requestRepository.findById(r.getId()).orElseThrow();
         assertThat(saved.getTemplate().getId()).isEqualTo(meeting.getId());
-        String doc = ApprovalDocSupport.readStoredHtml(saved.getFormData());
+        String doc = ApprovalDocSupport.readStoredHtml(본문(saved));
         assertThat(doc).contains("12월 직원회의").contains("2026-12-14 10:00 ~ 11:00").contains("김원장").contains("안건 논의");
         assertThat(saved.getDocText()).contains("12월 직원회의").contains("안건 논의").doesNotContain("회의명");
     }
@@ -757,5 +769,55 @@ class ApprovalDocFlowTest {
         // 보존기간 32비트 넘침 값은 거절
         ApprovalSettingsService settings = new ApprovalSettingsService(companyRepository, accessService);
         assertThatThrownBy(() -> settings.update(로그인, Map.of("retentionYears", 4294967297L))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("목록은 문서형 본문을 읽지 않는다 — 큰 본문 20건이 있어도 요청 행에는 표식뿐이고 목록 응답 formData는 null, 상세는 그대로")
+    void 목록은_본문을_읽지_않는다() {
+        String big = "<p>" + "가".repeat(150_000) + "</p>";
+        List<Long> ids = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            ids.add(만든다(docTemplate, 본문(big), false).getId());
+        }
+        flush();
+
+        // 요청 행에는 본문이 없다 — 목록 쿼리가 읽는 form_data 는 표식 몇 글자
+        for (Long id : ids) {
+            assertThat(원문(requestRepository.findById(id).orElseThrow().getFormData())).isEqualTo(ApprovalDocSupport.BODY_MARKER);
+        }
+        flush();
+        long bodyChars = docBodyRepository.findAll().stream().mapToLong(b -> b.getBody().length()).sum();
+        assertThat(bodyChars).isGreaterThan(2_500_000L);   // 본문은 따로 잘 저장돼 있다
+
+        // 목록이 읽는 요청 행들의 form_data 총량은 아주 작다
+        em.clear();
+        long rowChars = requestRepository.findByCompanyIdOrderByCreatedAtDesc(company.getId()).stream()
+                .mapToLong(r -> r.getFormData() == null ? 0 : r.getFormData().length()).sum();
+        assertThat(rowChars).isLessThan(2_000L);
+
+        // 서비스 목록 응답도 본문 없이, 상세는 본문 포함
+        var list = service.getMyApprovalRequests(String.valueOf(기안자));
+        assertThat(list).filteredOn(d -> ids.contains(d.getId())).hasSize(20).allMatch(d -> d.getFormData() == null);
+        assertThat(service.getApprovalRequest(ids.get(0), 로그인).getFormData()).contains("__doc");
+    }
+
+    @Test
+    @DisplayName("가로 문서의 방향(__o)은 portrait|landscape만 보관·반환하고 그 외는 버린다. data-calc·콜론 있는 라벨은 통과")
+    void 방향_보관() throws Exception {
+        String landscape = "{\"__v\":1,\"__o\":\"landscape\",\"__doc\":\"<p>가</p>\"}";
+        var created = service.createApprovalRequest(company.getId(), String.valueOf(기안자), "이수나", 기안(docTemplate, landscape, true));
+        flush();
+        assertThat(json.readTree(원문(service.getApprovalRequest(created.getId(), 로그인).getFormData())).get("__o").asText())
+                .isEqualTo("landscape");
+
+        String bad = "{\"__v\":1,\"__o\":\"diagonal\",\"__doc\":\"<p>가</p>\"}";
+        var created2 = service.createApprovalRequest(company.getId(), String.valueOf(기안자), "이수나", 기안(docTemplate, bad, true));
+        flush();
+        assertThat(json.readTree(원문(service.getApprovalRequest(created2.getId(), 로그인).getFormData())).has("__o")).isFalse();
+
+        String calc = "<table><tbody><tr><td><span data-carev-field=\"number\" data-key=\"s\" data-label=\"비고: 합계\" data-required=\"false\" data-calc=\"sum:g_1\"></span></td></tr></tbody></table>";
+        String cleaned = ApprovalDocSanitizer.sanitize(calc);
+        assertThat(cleaned).contains("data-calc=\"sum:g_1\"").contains("비고: 합계");
+        assertThat(ApprovalDocSanitizer.sanitize(calc.replace("sum:g_1", "sum:G 1"))).doesNotContain("data-calc");
     }
 }
