@@ -123,7 +123,7 @@ public class ApprovalDelegationService {
                         + "까지 결재를 맡겼어요.",
                 "approval_delegation", saved.getId(), "approval_delegation",
                 Map.of("type", "approval_delegation", "delegationId", String.valueOf(saved.getId())));
-        return toMap(saved, LocalDateTime.now());
+        return view(saved, LocalDateTime.now());
     }
 
     @Transactional(readOnly = true)
@@ -141,7 +141,7 @@ public class ApprovalDelegationService {
         }
         List<Map<String, Object>> out = new ArrayList<>();
         for (ApprovalDelegation d : rows) {
-            out.add(toMap(d, now));
+            out.add(view(d, now));
         }
         return out;
     }
@@ -164,7 +164,7 @@ public class ApprovalDelegationService {
                     "approval_delegation", d.getId(), "approval_delegation",
                     Map.of("type", "approval_delegation", "delegationId", String.valueOf(d.getId())));
         }
-        return toMap(d, LocalDateTime.now());
+        return view(d, LocalDateTime.now());
     }
 
     private static ApprovalStep.ApproverType parseType(String v, String who) {
@@ -173,6 +173,18 @@ public class ApprovalDelegationService {
         } catch (Exception e) {
             throw new IllegalArgumentException(who + " 유형이 올바르지 않아요");
         }
+    }
+
+    /** 응답 한 건 — 양식 지정 위임이면 양식 이름도 같이 준다 */
+    private Map<String, Object> view(ApprovalDelegation d, LocalDateTime now) {
+        Map<String, Object> m = toMap(d, now);
+        m.put("fromRefId", d.getFromRefId());
+        m.put("toRefId", d.getToRefId());
+        if (d.getTemplateId() != null) {
+            m.put("templateName", templateRepository.findById(d.getTemplateId())
+                    .map(t -> t.getName()).orElse(null));
+        }
+        return m;
     }
 
     static Map<String, Object> toMap(ApprovalDelegation d, LocalDateTime now) {

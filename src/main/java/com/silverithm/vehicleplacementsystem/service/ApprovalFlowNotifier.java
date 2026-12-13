@@ -47,16 +47,33 @@ public class ApprovalFlowNotifier {
             if (recipientUserId == null) {
                 return;
             }
+            // 옛 앱은 모르는 type 을 누르면 반응이 없다 — 결재 문서를 여는 알림은 type 을 기존 approval 로 보내고
+            // 새 종류는 subType 에 담는다(새 앱·웹은 subType 을 먼저 본다). 대결 지정은 옛 앱에 화면이 없어 새 type 그대로.
+            String pushType = notiType;
+            String subType = null;
+            Map<String, String> pushData = data;
+            if ("approval_reminder".equals(notiType) || "approval_circulation".equals(notiType)) {
+                pushType = "approval";
+                subType = notiType;
+                pushData = new java.util.HashMap<>(data == null ? Map.of() : data);
+                pushData.put("type", "approval");
+                pushData.put("subType", notiType);
+            } else if ("approval_delegation".equals(notiType)) {
+                subType = notiType;
+                pushData = new java.util.HashMap<>(data == null ? Map.of() : data);
+                pushData.put("subType", notiType);
+            }
             notificationService.sendAndSaveNotification(FCMNotificationRequestDTO.builder()
                     .recipientToken(token == null ? "" : token)
                     .title(title)
                     .message(message)
                     .recipientUserId(recipientUserId)
                     .recipientUserName(name)
-                    .type(notiType)
+                    .type(pushType)
+                    .subType(subType)
                     .relatedEntityId(relatedId)
                     .relatedEntityType(relatedType)
-                    .data(data)
+                    .data(pushData)
                     .build());
         } catch (Exception e) {
             log.error("[ApprovalFlow] 알림 전송 실패: type={}, ref={}, {}", notiType, refId, e.getMessage());

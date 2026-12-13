@@ -22,6 +22,8 @@ public class NotificationDTO {
     private String type;
     private Long relatedEntityId;
     private String relatedEntityType;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String subType;
     private Boolean sent;
     private LocalDateTime sentAt;
     private Boolean isRead;
@@ -41,6 +43,7 @@ public class NotificationDTO {
                 .type(entity.getType().name().toLowerCase())
                 .relatedEntityId(entity.getRelatedEntityId())
                 .relatedEntityType(entity.getRelatedEntityType())
+                .subType(entity.getSubType())
                 .sent(entity.getSent())
                 .sentAt(entity.getSentAt())
                 .isRead(entity.getIsRead())

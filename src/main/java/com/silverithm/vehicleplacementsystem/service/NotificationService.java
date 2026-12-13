@@ -69,6 +69,7 @@ public class NotificationService {
                 .type(parseNotificationType(requestDTO.getType()))
                 .relatedEntityId(requestDTO.getRelatedEntityId())
                 .relatedEntityType(requestDTO.getRelatedEntityType())
+                .subType(requestDTO.getSubType())
                 .actorId(actorOf(requestDTO.getActorId()))
                 .sent(false)
                 .build();

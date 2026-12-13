@@ -54,6 +54,10 @@ public class Notification {
     @Column(length = 64)
     private String actorId;
 
+    /** 세부 종류 — 결재 흐름 알림(approval_reminder·approval_circulation·approval_delegation). 없으면 null */
+    @Column(name = "sub_type", length = 40)
+    private String subType;
+
     @Column(nullable = false)
     private Boolean sent;
 
