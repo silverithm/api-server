@@ -136,6 +136,9 @@ public class ApprovalAuditService {
         List<Long> allowed = new java.util.ArrayList<>();
         List<Map<String, Object>> denied = new java.util.ArrayList<>();
         for (Long id : new java.util.LinkedHashSet<>(ids)) {
+            if (id == null) {
+                continue;
+            }
             ApprovalRequest r = id == null ? null : requestRepository.findById(id).orElse(null);
             String reason = null;
             if (r == null || caller == null || !caller.companyId().equals(r.getCompany().getId())) {
@@ -147,13 +150,22 @@ public class ApprovalAuditService {
             }
             if (reason == null) {
                 allowed.add(id);
-                if (auditOn) recordSelf().record(caller.companyId(), id, caller.type(), caller.refId(), caller.name(),
-                        "DOWNLOAD", "일괄 PDF");
             } else {
                 Map<String, Object> d = new java.util.LinkedHashMap<>();
                 d.put("id", id);
                 d.put("reason", reason);
                 denied.add(d);
+            }
+        }
+        // 판정이 모두 끝난 뒤에 기록 — 중간에 실패한 요청에 DOWNLOAD 가 남지 않게
+        if (auditOn) {
+            for (Long id : allowed) {
+                try {
+                    recordSelf().record(caller.companyId(), id, caller.type(), caller.refId(), caller.name(),
+                            "DOWNLOAD", "일괄 PDF");
+                } catch (Exception e) {
+                    log.error("[ApprovalAudit] 일괄 다운로드 기록 실패: requestId={}, {}", id, e.getMessage());
+                }
             }
         }
         Map<String, Object> out = new java.util.LinkedHashMap<>();

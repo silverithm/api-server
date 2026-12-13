@@ -135,7 +135,7 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
                                                  ApprovalViewerType callerViewerType, Long callerRefId,
                                                  Long callerPositionId) {
         return searchViewableAt(companyId, status, startDate, endDate, templateId, category, searchQuery, isAdmin,
-                callerLegacyId, callerStepType, callerViewerType, callerRefId, callerPositionId, LocalDateTime.now());
+                callerLegacyId, callerStepType, callerViewerType, callerRefId, callerPositionId, LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
     }
 
     /** 결재함 탭 카운트 — 목록과 같은 열람 범위로 상태별 건수를 센다 (기간·검색은 적용하지 않는다) */
@@ -160,7 +160,7 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
                                                  ApprovalViewerType callerViewerType, Long callerRefId,
                                                  Long callerPositionId) {
         return countViewableByStatusAt(companyId, isAdmin, callerLegacyId, callerStepType, callerViewerType,
-                callerRefId, callerPositionId, LocalDateTime.now());
+                callerRefId, callerPositionId, LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
     }
 
     /**
@@ -193,6 +193,7 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
                                @Param("now") LocalDateTime now, @Param("pending") ApprovalStep.StepStatus pending);
 
     /** 아직 대기 중인 단계만 자리를 잡는다 — 그 사이 처리된 단계에는 독촉하지 않는다 */
+    @org.springframework.transaction.annotation.Transactional
     default int claimReminder(Long stepId, int count, LocalDateTime now) {
         return claimReminderIfPending(stepId, count, now, ApprovalStep.StepStatus.PENDING);
     }
@@ -207,7 +208,7 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
 
     /** 결재 승인·반려 직전에 행을 잠가 병렬 묶음의 동시 처리를 한 줄로 세운다 */
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT a FROM ApprovalRequest a WHERE a.id = :id")
+    @Query("SELECT DISTINCT a FROM ApprovalRequest a LEFT JOIN FETCH a.steps WHERE a.id = :id")   // 단계도 잠금 읽기로 최신을 읽는다
     java.util.Optional<ApprovalRequest> findByIdForUpdate(@Param("id") Long id);
 
     /** 재기안 사슬을 아래로 따라갈 때 — 이 문서를 원본으로 삼아 고쳐 올린 기안들 */

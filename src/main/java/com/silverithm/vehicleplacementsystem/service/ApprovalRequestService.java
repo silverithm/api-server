@@ -953,7 +953,7 @@ public class ApprovalRequestService {
                     continue;
                 }
                 boolean delegated = delegationRepository.findActive(request.getCompany().getId(),
-                                open.getApproverType(), open.getApproverRefId(), caller.type(), caller.refId(), now)
+                                open.getApproverType(), open.getApproverRefId(), caller.type(), caller.refId(), now.truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
                         .stream().anyMatch(d -> d.appliesTo(templateId));
                 if (delegated) {
                     return new ActorStep(open, true);
