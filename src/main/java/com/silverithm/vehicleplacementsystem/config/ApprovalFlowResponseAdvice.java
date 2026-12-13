@@ -68,5 +68,7 @@ public class ApprovalFlowResponseAdvice implements ResponseBodyAdvice<Object> {
             s.setRoleLabel("REVIEWER");
         }
         s.setParallelGroup(null);
+        s.setDelegatedFromName(null);
+        s.setProcessedByName(null);
     }
 }

@@ -32,6 +32,10 @@ public class ApprovalAccessService {
     private final MemberRepository memberRepository;
     private final UserRepository userRepository;
 
+    /** 위임(대결) 조회 — 수동 생성하는 시험 등에서는 없을 수 있다 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.silverithm.vehicleplacementsystem.repository.ApprovalDelegationRepository delegationRepository;
+
     /**
      * @param type      ADMIN(AppUser) | MEMBER(Member)
      * @param refId     app_user.id 또는 members.id
@@ -209,6 +213,10 @@ public class ApprovalAccessService {
             return true;
         }
 
+        if (isDelegateOfAnyStep(caller, request)) {
+            return true;
+        }
+
         ApprovalViewerType callerViewerType = toViewerType(caller);
         Long positionId = resolvePositionId(caller);
 
@@ -222,6 +230,16 @@ public class ApprovalAccessService {
         }
 
         return false;
+    }
+
+    /** 내가 결재선 누군가의 (철회 안 된) 위임을 받은 사람인가 — 대결할 문서는 볼 수 있어야 한다 */
+    private boolean isDelegateOfAnyStep(CallerIdentity caller, ApprovalRequest request) {
+        if (delegationRepository == null) {
+            return false;
+        }
+        return delegationRepository.findNotRevokedTo(caller.companyId(), caller.type(), caller.refId()).stream()
+                .anyMatch(d -> request.getSteps().stream().anyMatch(step ->
+                        step.getApproverType() == d.getFromType() && d.getFromRefId().equals(step.getApproverRefId())));
     }
 
     public void requireCanView(CallerIdentity caller, ApprovalRequest request) {

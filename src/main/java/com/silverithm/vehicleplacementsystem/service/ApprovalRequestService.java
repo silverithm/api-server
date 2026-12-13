@@ -91,6 +91,12 @@ public class ApprovalRequestService {
         return request.getFormData();
     }
 
+    /** 위임(대결)·흐름 알림 — 수동 생성하는 시험에서는 없을 수 있다(그러면 위임 없음으로 동작) */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.silverithm.vehicleplacementsystem.repository.ApprovalDelegationRepository delegationRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApprovalFlowNotifier flowNotifier;
+
     /** 대분류가 비어 있는(미분류) 문서만 보고 싶을 때 쓰는 값 */
     public static final String UNCATEGORIZED_FILTER = "__NONE__";
 
@@ -768,11 +774,13 @@ public class ApprovalRequestService {
             return forceApprove(request, processedBy, processedByName, caller, signatureBase64, now, approverComment);
         }
 
-        ApprovalStep step = request.openStepOf(caller.type(), caller.refId());
-        if (step == null) {
-            step = request.currentStep();   // 내 차례가 아니면 지금과 같은 오류가 난다
+        ActorStep actor = resolveActorStep(request, caller, now);
+        ApprovalStep step = actor.step();
+        if (!actor.delegated()) {
+            accessService.requireIsStepApprover(caller, step);
+        } else {
+            markDelegated(step, caller);
         }
-        accessService.requireIsStepApprover(caller, step);
 
         step.setStatus(ApprovalStep.StepStatus.APPROVED);
         step.setSignatureUrl(resolveSignature(caller, signatureBase64));
@@ -823,6 +831,42 @@ public class ApprovalRequestService {
             saved.openSteps().forEach(s -> notifyStepApprover(saved, s));
         }
         return toDTO(saved);
+    }
+
+    /** 처리할 단계와 그것이 대결인지. 내 단계가 없고 유효한 위임도 없으면 현재 단계(→ 지금과 같은 오류) */
+    private record ActorStep(ApprovalStep step, boolean delegated) {
+    }
+
+    private ActorStep resolveActorStep(ApprovalRequest request, CallerIdentity caller, LocalDateTime now) {
+        ApprovalStep mine = request.openStepOf(caller.type(), caller.refId());
+        if (mine != null) {
+            return new ActorStep(mine, false);
+        }
+        if (delegationRepository != null) {
+            Long templateId = request.getTemplate() == null ? null : request.getTemplate().getId();
+            for (ApprovalStep open : request.openSteps()) {
+                if (open.getApproverRefId() == null) {
+                    continue;
+                }
+                boolean delegated = delegationRepository.findActive(request.getCompany().getId(),
+                                open.getApproverType(), open.getApproverRefId(), caller.type(), caller.refId(), now)
+                        .stream().anyMatch(d -> d.appliesTo(templateId));
+                if (delegated) {
+                    return new ActorStep(open, true);
+                }
+            }
+        }
+        return new ActorStep(request.currentStep(), false);
+    }
+
+    /** 대결로 처리한 단계에 원래 결재자와 실제 처리자를 남긴다. 결재자 이름(approverName)은 원래 그대로 둔다 */
+    private static void markDelegated(ApprovalStep step, CallerIdentity caller) {
+        step.setDelegatedFromType(step.getApproverType());
+        step.setDelegatedFromRefId(step.getApproverRefId());
+        step.setDelegatedFromName(step.getApproverName());
+        step.setProcessedByType(caller.type());
+        step.setProcessedByRefId(caller.refId());
+        step.setProcessedByName(caller.name());
     }
 
     // 관리자 직권 승인(전결): 관리자 본인 단계는 서명 날인으로 승인, 나머지 대기 단계는 SKIPPED 처리
@@ -889,16 +933,18 @@ public class ApprovalRequestService {
             if (step == null) {
                 throw new IllegalStateException("처리할 결재 단계가 없습니다");
             }
+            boolean delegated = false;
             if (!force) {
-                ApprovalStep mine = request.openStepOf(caller.type(), caller.refId());
-                if (mine != null) {
-                    step = mine;   // 병렬 묶음에서는 내 단계를 반려한다
-                }
+                ActorStep actor = resolveActorStep(request, caller, now);
+                step = actor.step();   // 병렬 묶음·대결에서는 내가 처리할 수 있는 단계를 반려한다
+                delegated = actor.delegated();
             }
             if (force) {
                 if (!accessService.isCompanyAdmin(caller, request.getCompany().getId())) {
                     throw new SecurityException("직권 반려는 기관 관리자만 할 수 있습니다.");
                 }
+            } else if (delegated) {
+                markDelegated(step, caller);
             } else {
                 accessService.requireIsStepApprover(caller, step);
             }
@@ -1191,8 +1237,35 @@ public class ApprovalRequestService {
         return "";
     }
 
+    /** 그 시점에 유효한 수임자에게도 "대신 결재" 알림 — 위임이 없으면 아무 일도 없다 */
+    private void notifyDelegatesOfStep(ApprovalRequest request, ApprovalStep step) {
+        if (delegationRepository == null || flowNotifier == null || step == null || step.getApproverRefId() == null) {
+            return;
+        }
+        try {
+            Long templateId = request.getTemplate() == null ? null : request.getTemplate().getId();
+            for (var d : delegationRepository.findActiveFrom(request.getCompany().getId(),
+                    step.getApproverType(), step.getApproverRefId(), LocalDateTime.now())) {
+                if (!d.appliesTo(templateId)) {
+                    continue;
+                }
+                flowNotifier.send(d.getToType(), d.getToRefId(), d.getToName(), "대결 결재 요청 도착",
+                        d.getFromName() + "님 대신 결재할 '" + request.getTitle() + "' 문서가 도착했어요.",
+                        "approval", request.getId(), "approval_request",
+                        Map.of("type", "approval", "requestId", String.valueOf(request.getId())));
+            }
+        } catch (Exception e) {
+            log.error("[ApprovalRequest] 대결 알림 실패: requestId={}, {}", request.getId(), e.getMessage());
+        }
+    }
+
     /** 다음 차례 결재 단계의 결재자에게 FCM 알림 전송. 실패해도 본 트랜잭션에 영향 없음. */
     private void notifyStepApprover(ApprovalRequest request, ApprovalStep step) {
+        notifyStepApproverOnly(request, step);
+        notifyDelegatesOfStep(request, step);
+    }
+
+    private void notifyStepApproverOnly(ApprovalRequest request, ApprovalStep step) {
         if (step == null) {
             return;
         }

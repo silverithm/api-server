@@ -79,6 +79,28 @@ public class ApprovalStep {
     @Column(name = "parallel_group")
     private Integer parallelGroup;
 
+    /** 대결로 처리됐을 때의 원래 결재자 (V1.123.2). 대결이 아니면 모두 null */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "delegated_from_type", columnDefinition = "varchar(10)")
+    private ApproverType delegatedFromType;
+
+    @Column(name = "delegated_from_ref_id")
+    private Long delegatedFromRefId;
+
+    @Column(name = "delegated_from_name", length = 100)
+    private String delegatedFromName;
+
+    /** 대결로 처리했을 때 실제 처리한 사람 */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "processed_by_type", columnDefinition = "varchar(10)")
+    private ApproverType processedByType;
+
+    @Column(name = "processed_by_ref_id")
+    private Long processedByRefId;
+
+    @Column(name = "processed_by_name", length = 100)
+    private String processedByName;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 

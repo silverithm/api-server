@@ -32,6 +32,12 @@ public class ApprovalStepDTO {
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Integer parallelGroup;
 
+    /** 대결로 처리된 단계의 원래 결재자·실제 처리자 이름 — 대결이 아니면 키 자체가 없다 */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String delegatedFromName;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String processedByName;
+
     public static ApprovalStepDTO from(ApprovalStep step) {
         return ApprovalStepDTO.builder()
                 .id(step.getId())
@@ -46,6 +52,8 @@ public class ApprovalStepDTO {
                 .rejectReason(step.getRejectReason())
                 .comment(step.getComment())
                 .parallelGroup(step.getParallelGroup())
+                .delegatedFromName(step.getDelegatedFromName())
+                .processedByName(step.getProcessedByName())
                 .build();
     }
 }
