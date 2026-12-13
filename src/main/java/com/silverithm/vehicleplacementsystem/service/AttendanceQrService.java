@@ -434,7 +434,7 @@ public class AttendanceQrService {
         List<Rejected> rejected = logs.stream()
                 .map(l -> new Rejected(nameOfLog(l, names), l.getScannedAt().toLocalTime().format(HHMM),
                         l.getResult(), l.getDistanceM(), l.getMethod() == null ? "QR" : l.getMethod(),
-                        elders.get(l.getElderlyId()), place(elders, l.getElderlyId())))
+                        elders.get(l.getElderlyId()), place(elders, l.getElderlyId()), personIdOfLog(l)))
                 .toList();
 
         return new Daily(date.toString(), site.getRadiusM(),
@@ -475,6 +475,14 @@ public class AttendanceQrService {
     static String keyOf(EmployeeAttendance a) {
         return a.getAdminUserId() != null ? ChatService.toAdminChatUserId(a.getAdminUserId())
                 : String.valueOf(a.getMember().getId());
+    }
+
+    /** 기록을 찍은 사람의 personId — 직원 "12", 관리자 "admin_3" */
+    static String personIdOfLog(AttendanceScanLog l) {
+        if (l.getAdminUserId() != null) {
+            return ChatService.toAdminChatUserId(l.getAdminUserId());
+        }
+        return l.getMemberId() == null ? null : String.valueOf(l.getMemberId());
     }
 
     private String nameOfLog(AttendanceScanLog l, Map<String, String> names) {
@@ -554,20 +562,44 @@ public class AttendanceQrService {
         List<EmployeeAttendance> monthRows = attendanceRepository.findByCompanyIdAndDateBetween(company.getId(),
                 ym.atDay(1), ym.atEndOfMonth());
         Map<Long, String> elders = elderNames(company.getId(), elderIdsOf(monthRows));
-        Map<String, Map<String, MonthDay>> days = new LinkedHashMap<>();
+        Map<String, Map<String, EmployeeAttendance>> rowsOf = new LinkedHashMap<>();
         for (EmployeeAttendance a : monthRows) {
-            days.computeIfAbsent(keyOf(a), k -> new java.util.TreeMap<>())
-                    .put(a.getDate().toString(), new MonthDay(hhmm(a.getCheckInTime()), hhmm(a.getCheckOutTime()),
-                            a.getCheckInMethod(), a.getCheckOutMethod(), place(elders, a.getCheckInElderlyId()),
-                            place(elders, a.getCheckOutElderlyId()), elders.get(a.getCheckInElderlyId()),
-                            elders.get(a.getCheckOutElderlyId()), periodViews(a, elders), a.workedMinutes()));
+            rowsOf.computeIfAbsent(keyOf(a), k -> new java.util.TreeMap<>()).put(a.getDate().toString(), a);
         }
+        // 그달 승인된 휴무 — 날짜별로. 휴무만 있는 날도 표에 보이게 days에 넣는다
+        Map<String, List<VacationRequest>> vacationsOn = new LinkedHashMap<>();
+        vacationRequestRepository.findByCompanyAndDateBetween(company, ym.atDay(1), ym.atEndOfMonth()).stream()
+                .filter(v -> v.getStatus() == VacationRequest.VacationStatus.APPROVED && v.getDate() != null)
+                .forEach(v -> vacationsOn.computeIfAbsent(v.getDate().toString(), k -> new ArrayList<>()).add(v));
+        Map<Long, List<String>> teamsOf = teamDirectory.teamsByMemberId(company.getId(),
+                members.stream().map(Member::getId).toList());
+
         List<MonthMember> result = peopleOf(company, members).stream().map(p -> {
-            Map<String, MonthDay> mine = days.getOrDefault(p.key(), Map.of());
+            Map<String, EmployeeAttendance> rows = rowsOf.getOrDefault(p.key(), Map.of());
+            Map<String, MonthDay> mine = new java.util.TreeMap<>();
+            java.util.Set<String> dates = new java.util.TreeSet<>(rows.keySet());
+            vacationsOn.forEach((date, list) -> {
+                if (vacationLabel(p, list) != null) {
+                    dates.add(date);
+                }
+            });
+            for (String date : dates) {
+                EmployeeAttendance a = rows.get(date);
+                String vacation = vacationLabel(p, vacationsOn.getOrDefault(date, List.of()));
+                mine.put(date, a == null
+                        ? new MonthDay(null, null, null, null, null, null, null, null, List.of(), null, vacation, null)
+                        : new MonthDay(hhmm(a.getCheckInTime()), hhmm(a.getCheckOutTime()),
+                                a.getCheckInMethod(), a.getCheckOutMethod(), place(elders, a.getCheckInElderlyId()),
+                                place(elders, a.getCheckOutElderlyId()), elders.get(a.getCheckInElderlyId()),
+                                elders.get(a.getCheckOutElderlyId()), periodViews(a, elders), a.workedMinutes(),
+                                vacation, a.getNote()));
+            }
             int worked = (int) mine.values().stream().filter(d -> d.in() != null || d.out() != null).count();
             int minutes = mine.values().stream().map(MonthDay::workedMinutes).filter(Objects::nonNull)
                     .mapToInt(Integer::intValue).sum();
-            return new MonthMember(p.memberId(), p.name(), p.position(), worked, mine, p.key(), p.admin(), minutes);
+            List<String> teams = p.admin() ? List.of() : teamsOf.getOrDefault(p.memberId(), List.of());
+            return new MonthMember(p.memberId(), p.name(), p.position(), worked, mine, p.key(), p.admin(), minutes,
+                    joinTeams(teams), teams);
         }).toList();
         return new Monthly(ym.toString(), result);
     }

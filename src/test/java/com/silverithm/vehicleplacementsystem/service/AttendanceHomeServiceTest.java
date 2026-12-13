@@ -295,6 +295,8 @@ class AttendanceHomeServiceTest {
         assertThat(r.elderName()).isEqualTo("김순자");
         assertThat(r.place()).isEqualTo("김순자 어르신 댁");
         assertThat(r.distanceM()).isBetween(320, 345);
+        assertThat(r.elderLatitude()).isEqualTo(SOON_LAT); // 앱이 지도에 가장 가까운 댁을 그린다
+        assertThat(r.elderLongitude()).isEqualTo(SOON_LNG);
         assertThat(attendanceRepository.count()).isZero();
         assertThat(scanLogRepository.findAll()).singleElement().satisfies(l -> {
             assertThat(l.getMethod()).isEqualTo("HOME");
@@ -309,6 +311,7 @@ class AttendanceHomeServiceTest {
             assertThat(x.method()).isEqualTo("HOME");
             assertThat(x.elderName()).isEqualTo("김순자");
             assertThat(x.place()).isEqualTo("김순자 어르신 댁");
+            assertThat(x.personId()).isEqualTo(String.valueOf(driver.getId()));
         });
     }
 
@@ -423,11 +426,14 @@ class AttendanceHomeServiceTest {
         assertThat(h.rows().get(0).address()).isEqualTo("경남 진주시 강남동 2");
         assertThat(h.rows().get(2).source()).isEqualTo("DRIVER");
 
+        when(kakao.reverse(35.2, 128.1)).thenReturn(Optional.of("경남 진주시 상대동 300"));
         HomeRow placed = service.placeHome(mal.getId(), new HomeInput(35.2, 128.1));
         assertThat(placed.source()).isEqualTo("MAP");
         assertThat(placed.setBy()).isEqualTo("김원장");
+        assertThat(placed.placeAddress()).isEqualTo("경남 진주시 상대동 300"); // 지도에 찍은 자리의 주소
         HomeRow moved = service.placeHome(young.getId(), new HomeInput(35.21, 128.11));
         assertThat(moved.source()).isEqualTo("MAP");
+        assertThat(moved.placeAddress()).isNull(); // 카카오가 답을 못 주면 비워 두고 뒤에서 채운다
         assertThat(service.homes().located()).isEqualTo(3);
         service.clearHome(soon.getId());
         assertThat(service.homes().located()).isEqualTo(2);
@@ -474,6 +480,29 @@ class AttendanceHomeServiceTest {
         assertThat(r.remaining()).isZero();
         assertThat(homeRepository.findById(sun.getId())).isEmpty();
         assertThat(homeRepository.findById(mal.getId()).orElseThrow().getSource()).isEqualTo("ADDRESS");
+        // 주소로 찾은 자리는 어르신 주소가 있으니 자리 주소는 뒤에서(좌표→주소) 채운다 — 키워드로 찾으면 이름이 오기도 해서
+        assertThat(homeRepository.findById(mal.getId()).orElseThrow().getPlaceAddress()).isNull();
+    }
+
+    @Test
+    @DisplayName("자리 주소 채우기 — 비어 있는 곳만, 못 찾으면 ''로 두어 다시 묻지 않고, 카카오가 실패하면 그 차례는 멈춘다")
+    void backfillPlaceAddresses() {
+        // 카카오가 실패(빈 값) — 한 곳도 채우지 않고 멈춘다
+        assertThat(service.backfillPlaceAddresses()).isZero();
+        when(kakao.reverse(SOON_LAT, SOON_LNG)).thenReturn(Optional.of("경남 진주시 주약동 50"));
+        when(kakao.reverse(YOUNG_LAT, YOUNG_LNG)).thenReturn(Optional.of(""));
+        assertThat(service.backfillPlaceAddresses()).isEqualTo(2);
+        assertThat(homeRepository.findById(soon.getId()).orElseThrow().getPlaceAddress()).isEqualTo("경남 진주시 주약동 50");
+        assertThat(homeRepository.findById(young.getId()).orElseThrow().getPlaceAddress()).isEmpty();
+        assertThat(service.backfillPlaceAddresses()).isZero(); // 이미 다 찾아봤다
+        asBoss();
+        assertThat(service.homes().rows()).filteredOn(r -> r.name().equals("이영자")).singleElement()
+                .satisfies(r -> assertThat(r.placeAddress()).isNull());
+        assertThat(service.homes().rows()).filteredOn(r -> r.name().equals("김순자")).singleElement()
+                .satisfies(r -> assertThat(r.placeAddress()).isEqualTo("경남 진주시 주약동 50"));
+        // 키가 없으면 아무것도 안 한다
+        when(kakao.ready()).thenReturn(false);
+        assertThat(service.backfillPlaceAddresses()).isZero();
     }
 
     @Test
@@ -648,7 +677,8 @@ class AttendanceHomeServiceTest {
         asMember(driver);
         var r = mapper.readTree(mapper.writeValueAsString(check("AUTO", SOON_LAT, SOON_LNG, 10)));
         assertThat(r.fieldNames()).toIterable().containsExactlyInAnyOrder("result", "time", "distanceM", "radiusM",
-                "elderlyId", "elderName", "place", "checkInTime", "checkOutTime", "canRegister");
+                "elderlyId", "elderName", "place", "checkInTime", "checkOutTime", "canRegister", "elderLatitude",
+                "elderLongitude");
         asBoss();
         var settings = mapper.readTree(mapper.writeValueAsString(service.settings()));
         assertThat(settings.fieldNames()).toIterable().containsExactlyInAnyOrder("homeCheckOn", "homeRadiusM",
@@ -656,7 +686,7 @@ class AttendanceHomeServiceTest {
         var homes = mapper.readTree(mapper.writeValueAsString(service.homes()));
         assertThat(homes.fieldNames()).toIterable().containsExactlyInAnyOrder("radiusM", "total", "located", "rows");
         assertThat(homes.get("rows").get(0).fieldNames()).toIterable().containsExactlyInAnyOrder("elderlyId", "name",
-                "address", "latitude", "longitude", "source", "setBy", "setAt");
+                "address", "latitude", "longitude", "source", "setBy", "setAt", "placeAddress");
         when(kakao.geocode(anyString())).thenReturn(Optional.of(new KakaoLocalClient.Place("경남 진주시 강남동 2", "",
                 35.18, 128.09)));
         var imported = mapper.readTree(mapper.writeValueAsString(service.importHomes(new HomeImportRequest(

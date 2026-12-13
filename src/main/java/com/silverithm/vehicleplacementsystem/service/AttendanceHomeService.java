@@ -123,23 +123,32 @@ public class AttendanceHomeService {
         String name = names.get(elderId);
         if (best > radius) {
             return reject(person, now, time, "OUT_OF_RANGE", best, radius, elderId, name, canRegister, lat, lng,
-                    accuracy);
+                    accuracy, nearest);
         }
         boolean wantsCheckOut = request != null && "CHECK_OUT".equalsIgnoreCase(request.mode());
         AttendanceQrService.Recorded recorded = qr.record(person, now, wantsCheckOut, "HOME", best, elderId);
         qr.log(person, now, lat, lng, accuracy, best, recorded.result(), "HOME", elderId);
         EmployeeAttendance row = recorded.row();
         return new HomeCheckResponse(recorded.result(), time, best, radius, elderId, name, placeOf(name),
-                AttendanceQrService.currentIn(row), AttendanceQrService.currentOut(row), canRegister);
+                AttendanceQrService.currentIn(row), AttendanceQrService.currentOut(row), canRegister,
+                nearest.getLatitude(), nearest.getLongitude());
     }
 
     private HomeCheckResponse reject(AttendanceQrService.Person person, LocalDateTime now, String time, String code,
                                      Integer distance, int radius, Long elderId, String name, boolean canRegister,
                                      Double lat, Double lng, Double accuracy) {
+        return reject(person, now, time, code, distance, radius, elderId, name, canRegister, lat, lng, accuracy,
+                null);
+    }
+
+    private HomeCheckResponse reject(AttendanceQrService.Person person, LocalDateTime now, String time, String code,
+                                     Integer distance, int radius, Long elderId, String name, boolean canRegister,
+                                     Double lat, Double lng, Double accuracy, ElderHomeLocation nearest) {
         qr.log(person, now, lat, lng, accuracy, distance, code, "HOME", elderId);
         EmployeeAttendance row = qr.rowOf(person, now.toLocalDate());
         return new HomeCheckResponse(code, time, distance, radius, elderId, name, placeOf(name),
-                AttendanceQrService.currentIn(row), AttendanceQrService.currentOut(row), canRegister);
+                AttendanceQrService.currentIn(row), AttendanceQrService.currentOut(row), canRegister,
+                nearest == null ? null : nearest.getLatitude(), nearest == null ? null : nearest.getLongitude());
     }
 
     // ───────────── 직원이 댁 앞에서 위치를 등록한다 ─────────────
@@ -177,6 +186,7 @@ public class AttendanceHomeService {
         }
         ElderHomeLocation home = new ElderHomeLocation(elder.getId(), companyId)
                 .place(input.latitude(), input.longitude(), ElderHomeLocation.DRIVER, person.name(), qr.now());
+        fillPlaceAddress(home);
         return row(elder, homeRepository.save(home));
     }
 
@@ -224,6 +234,7 @@ public class AttendanceHomeService {
         ElderHomeLocation home = homeRepository.findById(elder.getId())
                 .orElseGet(() -> new ElderHomeLocation(elder.getId(), caller.companyId()));
         home.place(input.latitude(), input.longitude(), ElderHomeLocation.MAP, caller.name(), qr.now());
+        fillPlaceAddress(home);
         return row(elder, homeRepository.save(home));
     }
 
@@ -513,7 +524,38 @@ public class AttendanceHomeService {
         return new HomeRow(e.getId(), e.getName(), e.getHomeAddressName(),
                 h == null ? null : h.getLatitude(), h == null ? null : h.getLongitude(),
                 h == null ? null : h.getSource(), h == null ? null : h.getSetByName(),
-                h == null ? null : h.getSetAt());
+                h == null ? null : h.getSetAt(), placeAddressOf(h));
+    }
+
+    /** 자리 주소 — 아직 안 찾았거나 못 찾았으면 null */
+    private static String placeAddressOf(ElderHomeLocation h) {
+        return h == null || h.getPlaceAddress() == null || h.getPlaceAddress().isBlank() ? null : h.getPlaceAddress();
+    }
+
+    /** 지도·댁 앞에서 정한 자리의 주소를 카카오로 찾아 적는다. 실패하면 비워 두고 뒤에서 다시 찾는다 */
+    private void fillPlaceAddress(ElderHomeLocation home) {
+        kakao.reverse(home.getLatitude(), home.getLongitude()).ifPresent(home::withPlaceAddress);
+    }
+
+    /**
+     * 자리 주소가 아직 없는 댁을 조금씩 채운다(옛 자리·카카오가 잠깐 실패했던 자리). 1분마다 40곳까지.
+     * 카카오 호출이 실패하면 이번 차례는 멈춘다.
+     */
+    @Transactional
+    public int backfillPlaceAddresses() {
+        if (!kakao.ready()) {
+            return 0;
+        }
+        int filled = 0;
+        for (ElderHomeLocation h : homeRepository.findTop40ByPlaceAddressIsNull()) {
+            Optional<String> address = kakao.reverse(h.getLatitude(), h.getLongitude());
+            if (address.isEmpty()) {
+                break;
+            }
+            homeRepository.save(h.withPlaceAddress(address.get()));
+            filled++;
+        }
+        return filled;
     }
 
     private static String placeOf(String name) {

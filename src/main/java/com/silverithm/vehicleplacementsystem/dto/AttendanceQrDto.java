@@ -74,22 +74,24 @@ public final class AttendanceQrDto {
                            List<PeriodView> periods, Integer workedMinutes) {
     }
 
-    /** method: QR | HOME. HOME이면 elderName·place는 가장 가까운 어르신 */
+    /** method: QR | HOME. HOME이면 elderName·place는 가장 가까운 어르신. personId는 직원 "12" / 관리자 "admin_3"(모르면 null) */
     public record Rejected(String memberName, String time, String result, Integer distanceM, String method,
-                           String elderName, String place) {
+                           String elderName, String place, String personId) {
     }
 
     public record Daily(String date, int radiusM, Counts counts, List<DailyRow> rows, List<Rejected> rejected) {
     }
 
+    /** vacation은 그날 승인된 휴무("연차"·"반차"·"휴무") — 휴무만 있는 날도 들어간다(in·out null). note는 고친 이유 */
     public record MonthDay(String in, String out, String inMethod, String outMethod, String inPlace,
                            String outPlace, String inElderName, String outElderName, List<PeriodView> periods,
-                           Integer workedMinutes) {
+                           Integer workedMinutes, String vacation, String note) {
     }
 
     /** workedMinutes는 그달 다 찍힌 구간들의 합 */
     public record MonthMember(Long memberId, String name, String position, int workedDays,
-                              Map<String, MonthDay> days, String personId, boolean admin, int workedMinutes) {
+                              Map<String, MonthDay> days, String personId, boolean admin, int workedMinutes,
+                              String team, List<String> teams) {
     }
 
     public record Monthly(String month, List<MonthMember> members) {
@@ -123,9 +125,10 @@ public final class AttendanceQrDto {
      * NOT_ALLOWED. AT_CENTER는 센터 반경 안에서 눌렀을 때(QR로 안내).
      * 실패여도 가장 가까운 어르신(elderlyId·elderName·place)과 거리가 들어갈 수 있다.
      */
+    /** elderLatitude·elderLongitude는 elderlyId(가장 가까운 어르신 댁)의 좌표 — 앱이 지도에 내 위치와 함께 그린다 */
     public record HomeCheckResponse(String result, String time, Integer distanceM, int radiusM, Long elderlyId,
                                     String elderName, String place, String checkInTime, String checkOutTime,
-                                    boolean canRegister) {
+                                    boolean canRegister, Double elderLatitude, Double elderLongitude) {
     }
 
     public record ElderRef(Long elderlyId, String name) {
@@ -135,8 +138,9 @@ public final class AttendanceQrDto {
     }
 
     /** source: ADDRESS · MAP · DRIVER, 위치가 없으면 좌표·source가 null */
+    /** address는 어르신 주소, placeAddress는 지도에 찍힌 자리의 주소(카카오 좌표→주소, 모르면 null) */
     public record HomeRow(Long elderlyId, String name, String address, Double latitude, Double longitude,
-                          String source, String setBy, LocalDateTime setAt) {
+                          String source, String setBy, LocalDateTime setAt, String placeAddress) {
     }
 
     public record Homes(int radiusM, int total, int located, List<HomeRow> rows) {

@@ -44,6 +44,10 @@ public class ElderHomeLocation {
     @Column(name = "set_at", nullable = false)
     private LocalDateTime setAt;
 
+    /** 이 자리의 주소(카카오 좌표→주소). null = 아직 안 찾음, "" = 찾아봤지만 없음 */
+    @Column(name = "place_address", length = 200)
+    private String placeAddress;
+
     public ElderHomeLocation(Long elderlyId, Long companyId) {
         this.elderlyId = elderlyId;
         this.companyId = companyId;
@@ -55,6 +59,14 @@ public class ElderHomeLocation {
         this.source = source;
         this.setByName = by == null ? null : (by.length() > 50 ? by.substring(0, 50) : by);
         this.setAt = at;
+        this.placeAddress = null;
+        return this;
+    }
+
+    /** 자리 주소를 적는다 — 못 찾았으면 ""(다시 찾지 않게) */
+    public ElderHomeLocation withPlaceAddress(String address) {
+        String a = address == null ? "" : address.trim();
+        this.placeAddress = a.length() > 200 ? a.substring(0, 200) : a;
         return this;
     }
 }

@@ -319,7 +319,21 @@ class AttendanceQrServiceTest {
         assertThat(d.rejected()).hasSize(1);
         assertThat(d.rejected().get(0).memberName()).isEqualTo("김요양");
         assertThat(d.rejected().get(0).result()).isEqualTo("OUT_OF_RANGE");
+        assertThat(d.rejected().get(0).personId()).isEqualTo(String.valueOf(kim.getId()));
         assertThat(d.radiusM()).isEqualTo(100);
+
+        // 월별 — 휴무만 있는 날도 칸이 생기고(출근일에는 안 셈), 팀이 붙는다
+        Monthly m = service.monthly("2026-11");
+        MonthMember lee = m.members().stream().filter(x -> x.name().equals("이간호")).findFirst().orElseThrow();
+        assertThat(lee.days().get("2026-11-30").vacation()).isEqualTo("연차");
+        assertThat(lee.days().get("2026-11-30").in()).isNull();
+        assertThat(lee.workedDays()).isZero();
+        assertThat(lee.teams()).isEmpty();
+        MonthMember kimM = m.members().stream().filter(x -> x.name().equals("김요양")).findFirst().orElseThrow();
+        assertThat(kimM.team()).isEqualTo("요양팀·지원팀");
+        assertThat(kimM.teams()).containsExactly("요양팀", "지원팀");
+        assertThat(kimM.days().get("2026-11-30").vacation()).isNull();
+        assertThat(kimM.workedDays()).isEqualTo(1);
     }
 
     @Test
@@ -334,6 +348,7 @@ class AttendanceQrServiceTest {
         MonthMember mm = m.members().stream().filter(x -> x.name().equals("김요양")).findFirst().orElseThrow();
         assertThat(mm.workedDays()).isEqualTo(1);
         assertThat(mm.days().get("2026-11-12").in()).isEqualTo("08:55");
+        assertThat(mm.days().get("2026-11-12").note()).isEqualTo("병원 다녀옴");
         // 비우면 지워진다
         RecordView cleared = service.saveRecord(new RecordInput(kim.getId(), "2026-11-12", null, null, null, null));
         assertThat(cleared.checkInTime()).isNull();
@@ -368,7 +383,12 @@ class AttendanceQrServiceTest {
         var monthly = mapper.readTree(mapper.writeValueAsString(service.monthly("2026-11")));
         assertThat(monthly.get("members").get(0).fieldNames()).toIterable()
                 .containsExactlyInAnyOrder("memberId", "name", "position", "workedDays", "days", "personId", "admin",
-                        "workedMinutes");
+                        "workedMinutes", "team", "teams");
+        var dayJson = java.util.stream.StreamSupport.stream(monthly.get("members").spliterator(), false)
+                .map(x -> x.get("days")).filter(x -> x.size() > 0).findFirst().orElseThrow().elements().next();
+        assertThat(dayJson.fieldNames()).toIterable()
+                .containsExactlyInAnyOrder("in", "out", "inMethod", "outMethod", "inPlace", "outPlace", "inElderName",
+                        "outElderName", "periods", "workedMinutes", "vacation", "note");
         asMember(kim);
         var me = mapper.readTree(mapper.writeValueAsString(service.myRecords("2026-11")));
         assertThat(me.fieldNames()).toIterable().containsExactlyInAnyOrder("today", "records", "ways", "admin");

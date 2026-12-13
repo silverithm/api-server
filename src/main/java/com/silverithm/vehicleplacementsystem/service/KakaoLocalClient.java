@@ -78,6 +78,51 @@ public class KakaoLocalClient {
         }
     }
 
+    /**
+     * 좌표 → 주소 한 줄(도로명이 있으면 도로명, 없으면 지번). 못 찾으면 빈 문자열, 키가 없거나 호출이 실패하면 비어 있다.
+     * 좌표는 어르신 댁이라 로그에 남기지 않는다.
+     */
+    public Optional<String> reverse(double latitude, double longitude) {
+        if (!ready()) {
+            return Optional.empty();
+        }
+        try {
+            URI uri = UriComponentsBuilder.fromHttpUrl("https://dapi.kakao.com/v2/local/geo/coord2address.json")
+                    .queryParam("x", longitude).queryParam("y", latitude)
+                    .encode(StandardCharsets.UTF_8).build().toUri();
+            return Optional.of(mapReverse(get(uri)));
+        } catch (RuntimeException e) {
+            log.warn("[좌표 주소] 카카오 로컬 호출 실패: {}", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    /** coord2address 응답 → "경남 진주시 동진로 155" (도로명 없으면 지번), 없으면 "" */
+    static String mapReverse(JsonNode root) {
+        for (JsonNode d : docs(root)) {
+            String road = text(d.path("road_address").path("address_name"));
+            if (!road.isEmpty()) {
+                return road;
+            }
+            String jibun = text(d.path("address").path("address_name"));
+            if (!jibun.isEmpty()) {
+                return jibun;
+            }
+        }
+        return "";
+    }
+
+    private JsonNode get(URI uri) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.AUTHORIZATION, "KakaoAK " + key);
+        String body = http.exchange(uri, HttpMethod.GET, new HttpEntity<>(headers), String.class).getBody();
+        try {
+            return body == null ? null : json.readTree(body);
+        } catch (Exception e) {
+            throw new IllegalStateException("kakao body");
+        }
+    }
+
     private JsonNode call(String kind, String q) {
         URI uri = UriComponentsBuilder.fromHttpUrl(BASE + kind + ".json")
                 .queryParam("query", q).queryParam("size", MAX_RESULTS)
