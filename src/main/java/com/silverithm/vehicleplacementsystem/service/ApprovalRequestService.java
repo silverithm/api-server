@@ -940,6 +940,9 @@ public class ApprovalRequestService {
     }
 
     private ActorStep resolveActorStep(ApprovalRequest request, CallerIdentity caller, LocalDateTime now) {
+        if (caller == null) {
+            throw new SecurityException("인증 정보가 없습니다.");
+        }
         ApprovalStep mine = request.openStepOf(caller.type(), caller.refId());
         if (mine != null) {
             return new ActorStep(mine, false);
@@ -1081,10 +1084,28 @@ public class ApprovalRequestService {
         return toDTO(saved);
     }
 
+    /**
+     * 일괄 처리는 한 트랜잭션에서 문서를 차례로 잠근다 — 두 관리자가 겹치는 묶음을 서로 다른 순서로 처리해도
+     * 교착이 나지 않도록 id 오름차순으로 미리 잠가 둔다(처리·응답 순서는 요청 순서 그대로).
+     */
+    private void lockInOrder(List<Long> ids) {
+        if (ids == null || ids.size() < 2) {
+            return;
+        }
+        for (Long id : ids.stream().filter(java.util.Objects::nonNull).distinct().sorted().toList()) {
+            try {
+                requestRepository.findByIdForUpdate(id);
+            } catch (Exception e) {
+                log.debug("[ApprovalRequest] 일괄 선잠금 건너뜀: id={}, {}", id, e.getMessage());
+            }
+        }
+    }
+
     // 일괄 승인 — 항목별 인가, 부분 성공 (실패 항목은 건너뛰고 로그)
     public List<ApprovalRequestDTO> bulkApprove(List<Long> ids, String processedBy, String processedByName,
                                                 UserDetails userDetails) {
         List<ApprovalRequestDTO> results = new ArrayList<>();
+        lockInOrder(ids);
         for (Long id : ids) {
             try {
                 results.add(approveRequest(id, processedBy, processedByName, userDetails, null));
@@ -1102,6 +1123,7 @@ public class ApprovalRequestService {
     public List<ApprovalRequestDTO> bulkReject(List<Long> ids, String processedBy, String processedByName,
                                                String reason, UserDetails userDetails) {
         List<ApprovalRequestDTO> results = new ArrayList<>();
+        lockInOrder(ids);
         for (Long id : ids) {
             try {
                 results.add(rejectRequest(id, processedBy, processedByName, reason, userDetails));

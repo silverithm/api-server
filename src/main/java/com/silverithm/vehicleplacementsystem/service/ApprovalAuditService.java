@@ -45,15 +45,28 @@ public class ApprovalAuditService {
     private final ApprovalRequestRepository requestRepository;
     private final ApprovalAccessService accessService;
 
-    /** 본 작업이 끝난 뒤 부르면 된다. 꺼진 회사·기록 실패는 조용히 넘어간다 */
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    /**
+     * 본 작업이 끝난 뒤 부르면 된다. 꺼진 기관은 새 트랜잭션·커넥션을 열지 않고 바로 돌아온다
+     * (호출한 쪽 트랜잭션에서 이미 읽은 기관 정보를 쓴다). 기록 실패는 조용히 넘어간다.
+     */
     public void record(Long companyId, Long requestId, ApprovalStep.ApproverType actorType, Long actorRefId,
                        String actorName, String action, String detail) {
         try {
-            Company company = companyRepository.findById(companyId).orElse(null);
+            Company company = companyId == null ? null : companyRepository.findById(companyId).orElse(null);
             if (company == null || !company.isApprovalAuditEnabled()) {
                 return;
             }
+            recordSelf().write(companyId, requestId, actorType, actorRefId, actorName, action, detail);
+        } catch (Exception e) {
+            log.error("[ApprovalAudit] 기록 실패: action={}, requestId={}, {}", action, requestId, e.getMessage());
+        }
+    }
+
+    /** 켠 기관만 오는 실제 기록 — 본 작업과 따로 커밋한다 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void write(Long companyId, Long requestId, ApprovalStep.ApproverType actorType, Long actorRefId,
+                      String actorName, String action, String detail) {
+        try {
             if ("VIEW".equals(action) && actorRefId != null && repository
                     .existsByCompanyIdAndRequestIdAndActorTypeAndActorRefIdAndActionAndCreatedAtAfter(
                             companyId, requestId, actorType.name(), actorRefId, action,

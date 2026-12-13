@@ -33,13 +33,17 @@ public class ApprovalReminderService {
     private final ApprovalDelegationRepository delegationRepository;
     private final ApprovalFlowNotifier notifier;
 
+    /** 기관마다 짧은 트랜잭션으로 나눈다(전체를 한 트랜잭션에 묶지 않는다). 시험에서는 없을 수 있다 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.transaction.support.TransactionTemplate tx;
+
     /** @return 보낸 알림 수 */
-    @Transactional
     public int remindAll(LocalDateTime now) {
         int sent = 0;
         for (Company company : companyRepository.findByApprovalRemindHoursIsNotNull()) {
             try {
-                sent += remindCompany(company, now);
+                Integer n = tx != null ? tx.execute(s -> remindCompany(company, now)) : remindCompany(company, now);
+                sent += n == null ? 0 : n;
             } catch (Exception e) {
                 log.error("[ApprovalReminder] 기관 처리 실패: companyId={}, {}", company.getId(), e.getMessage());
             }

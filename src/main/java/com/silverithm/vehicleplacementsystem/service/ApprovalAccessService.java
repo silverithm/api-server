@@ -56,6 +56,24 @@ public class ApprovalAccessService {
             return null;
         }
 
+        // 한 요청 안에서 여러 번 부르므로(상세 한 번에 서너 번) 같은 사용자는 한 번만 DB 를 읽는다
+        org.springframework.web.context.request.RequestAttributes attrs =
+                org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        String cacheKey = "approval.caller." + userDetails.getUsername();
+        if (attrs != null) {
+            Object cached = attrs.getAttribute(cacheKey, org.springframework.web.context.request.RequestAttributes.SCOPE_REQUEST);
+            if (cached instanceof CallerIdentity c) {
+                return c;
+            }
+        }
+        CallerIdentity resolved = resolveCallerUncached(userDetails);
+        if (attrs != null && resolved != null) {
+            attrs.setAttribute(cacheKey, resolved, org.springframework.web.context.request.RequestAttributes.SCOPE_REQUEST);
+        }
+        return resolved;
+    }
+
+    private CallerIdentity resolveCallerUncached(UserDetails userDetails) {
         String username = userDetails.getUsername();
 
         Optional<Member> member = memberRepository.findByUsername(username);
