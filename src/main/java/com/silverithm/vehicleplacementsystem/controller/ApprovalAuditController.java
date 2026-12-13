@@ -87,6 +87,20 @@ public class ApprovalAuditController {
         }
     }
 
+    public record BulkDownloadBody(List<Long> ids) {
+    }
+
+    /** 일괄 PDF 내려받기 전 열람 권한 확인 (계약서 §6.2) — PDF는 웹이 만든다 */
+    @PostMapping("/api/v1/approvals/bulk-download-check")
+    public ResponseEntity<Map<String, Object>> bulkDownloadCheck(@AuthenticationPrincipal UserDetails userDetails,
+                                                                 @RequestBody BulkDownloadBody body) {
+        try {
+            return ResponseEntity.ok().headers(cors()).body(service.checkBulkDownload(userDetails, body.ids()));
+        } catch (Exception e) {
+            return error(e);
+        }
+    }
+
     static Map<String, Object> toMap(ApprovalAuditLog l) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", l.getId());

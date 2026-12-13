@@ -11,6 +11,7 @@ import lombok.Setter;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Getter
@@ -72,6 +73,14 @@ public class ApprovalRequestDTO {
     /** 내가 공람으로 받은 문서면 보낸 사람 이름 — 아니면 키 자체가 없다 */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String circulatedFromName;
+
+    /** 시행문 정보 — 시행한 문서에만 있고, 아니면 키 자체가 없다 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Map<String, Object> enforcement;
+
+    /** 관련 문서 — 연결이 있을 때만 키가 있다. [{id,title,status,docNumberDisplay,accessible}] */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<Map<String, Object>> links;
 
     public static ApprovalRequestDTO from(ApprovalRequest request) {
         return ApprovalRequestDTO.builder()

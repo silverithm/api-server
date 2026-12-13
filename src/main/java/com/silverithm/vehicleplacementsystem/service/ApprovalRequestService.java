@@ -102,6 +102,23 @@ public class ApprovalRequestService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ApprovalCirculationService circulationService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApprovalLinkService linkService;
+
+    /** 관련 문서 — 연결이 있을 때만 응답에 싣는다 */
+    private void applyLinks(ApprovalRequest request, ApprovalRequestDTO dto, UserDetails userDetails) {
+        if (linkService == null) {
+            return;
+        }
+        try {
+            var links = linkService.linksFor(accessService.resolveCaller(userDetails), request.getId());
+            if (!links.isEmpty()) {
+                dto.setLinks(links);
+            }
+        } catch (Exception e) {
+            log.error("[ApprovalRequest] 관련 문서 조회 실패: requestId={}, {}", request.getId(), e.getMessage());
+        }
+    }
 
     /** 내가 공람으로 받은 문서면 보낸 사람 이름을 싣고, 처음 열었다면 읽음 표시 */
     private void applyCirculation(ApprovalRequest request, ApprovalRequestDTO dto, UserDetails userDetails) {
@@ -256,6 +273,7 @@ public class ApprovalRequestService {
         }
         auditAction(userDetails, id, "VIEW");
         applyCirculation(request, dto, userDetails);
+        applyLinks(request, dto, userDetails);
         return dto;
     }
 
@@ -1642,6 +1660,17 @@ public class ApprovalRequestService {
         if (request.getStatus() == ApprovalStatus.APPROVED && Boolean.TRUE.equals(dto.getHasApprovalLine())) {
             String sealUrl = request.getCompany() != null ? request.getCompany().getSealUrl() : null;
             dto.setCompanySealUrl(toAbsoluteFileUrl(sealUrl));
+        }
+
+        // 시행문 — 시행한 문서에만
+        if (request.getEnforcedAt() != null) {
+            Map<String, Object> enforcement = new LinkedHashMap<>();
+            enforcement.put("recipientText", request.getRecipientText());
+            enforcement.put("enforcedAt", request.getEnforcedAt());
+            enforcement.put("enforcedByName", request.getEnforcedByName());
+            enforcement.put("sealUrl", request.getCompany() == null ? null
+                    : toAbsoluteFileUrl(request.getCompany().getSealUrl()));
+            dto.setEnforcement(enforcement);
         }
 
         // 공문 하단 발신부. 결재 전 문서도 주소·연락처는 그대로 찍히므로 상태와 무관하게 담는다.

@@ -128,6 +128,16 @@ public class ApprovalRequest {
     @Column(name = "current_step_order")
     private Integer currentStepOrder;
 
+    /** 시행문 수신처·시행한 때·시행한 사람 (V1.123.7). 시행하지 않았으면 모두 null */
+    @Column(name = "recipient_text", length = 500)
+    private String recipientText;
+
+    @Column(name = "enforced_at")
+    private LocalDateTime enforcedAt;
+
+    @Column(name = "enforced_by_name", length = 100)
+    private String enforcedByName;
+
     /** 문서형 임시저장 충돌 감지 번호 — 저장할 때마다 +1. 칸 조립식은 0 그대로 */
     @Column(name = "doc_rev", nullable = false)
     @Builder.Default

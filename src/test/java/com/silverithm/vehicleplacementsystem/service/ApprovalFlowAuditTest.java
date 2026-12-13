@@ -234,4 +234,39 @@ class ApprovalFlowAuditTest {
         assertThatThrownBy(() -> auditService.recordClientAction(로그인, id, "DELETE", null))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    @DisplayName("일괄 PDF 확인 — 열람 가능한 것만 allowed, 임시저장·권한 없음·없는 문서는 denied, 최대 50건, 감사는 allowed만 DOWNLOAD")
+    void 일괄_PDF_확인() {
+        켠다();
+        Long ok = 상신(1, 2);
+        Long draft = 임시저장();
+        로그인한다(9, "이수나");
+        var r = auditService.checkBulkDownload(로그인, List.of(ok, draft, 9999L));
+        assertThat(r.get("allowed")).isEqualTo(List.of(ok));
+        assertThat((List<?>) r.get("denied")).hasSize(2);
+        assertThat(동작들()).contains("DOWNLOAD:이수나");
+
+        when(accessService.canView(any(), any())).thenReturn(false);
+        assertThat(auditService.checkBulkDownload(로그인, List.of(ok)).get("allowed")).isEqualTo(List.of());
+
+        List<Long> many = new ArrayList<>();
+        for (long i = 1; i <= 51; i++) {
+            many.add(i);
+        }
+        assertThatThrownBy(() -> auditService.checkBulkDownload(로그인, many)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    Long 임시저장() {
+        CreateApprovalRequestDTO dto = new CreateApprovalRequestDTO();
+        dto.setTemplateId(formTemplate.getId());
+        dto.setTitle("임시");
+        dto.setFormData("{}");
+        dto.setDraft(true);
+        로그인한다(9, "이수나");
+        Long id = service.createApprovalRequest(company.getId(), "9", "이수나", dto).getId();
+        em.flush();
+        em.clear();
+        return id;
+    }
 }

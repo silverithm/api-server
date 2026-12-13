@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -101,6 +102,51 @@ public class ApprovalAuditService {
         accessService.requireCanView(caller, request);
         recordSelf().record(caller.companyId(), requestId, caller.type(), caller.refId(), caller.name(), act,
                 note == null || note.isBlank() ? null : note);
+    }
+
+    public static final int MAX_BULK_DOWNLOAD = 50;
+
+    /**
+     * 일괄 PDF 내려받기 전 권한 확인 — PDF는 웹이 만들고 서버는 문서마다 열람 권한만 본다.
+     * 열람할 수 있는 문서는 allowed 에, 아니면(임시저장 포함) denied 에 사유와 함께 담고,
+     * allowed 문서마다 DOWNLOAD 를 감사 기록한다(감사를 켠 기관만).
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> checkBulkDownload(UserDetails userDetails, List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            throw new IllegalArgumentException("내려받을 문서를 골라 주세요");
+        }
+        if (ids.size() > MAX_BULK_DOWNLOAD) {
+            throw new IllegalArgumentException("한 번에 " + MAX_BULK_DOWNLOAD + "건까지 내려받을 수 있어요");
+        }
+        ApprovalAccessService.CallerIdentity caller = accessService.resolveCaller(userDetails);
+        List<Long> allowed = new java.util.ArrayList<>();
+        List<Map<String, Object>> denied = new java.util.ArrayList<>();
+        for (Long id : new java.util.LinkedHashSet<>(ids)) {
+            ApprovalRequest r = id == null ? null : requestRepository.findById(id).orElse(null);
+            String reason = null;
+            if (r == null || caller == null || !caller.companyId().equals(r.getCompany().getId())) {
+                reason = "문서를 찾을 수 없어요";
+            } else if (r.getStatus() == ApprovalRequest.ApprovalStatus.DRAFT) {
+                reason = "임시저장 문서는 내려받을 수 없어요";
+            } else if (!accessService.canView(caller, r)) {
+                reason = "열람 권한이 없어요";
+            }
+            if (reason == null) {
+                allowed.add(id);
+                recordSelf().record(caller.companyId(), id, caller.type(), caller.refId(), caller.name(),
+                        "DOWNLOAD", "일괄 PDF");
+            } else {
+                Map<String, Object> d = new java.util.LinkedHashMap<>();
+                d.put("id", id);
+                d.put("reason", reason);
+                denied.add(d);
+            }
+        }
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("allowed", allowed);
+        out.put("denied", denied);
+        return out;
     }
 
     // 같은 빈 안에서 REQUIRES_NEW 가 먹도록 자기 자신을 거쳐 부른다
