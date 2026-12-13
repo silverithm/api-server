@@ -313,6 +313,19 @@ class ApprovalDocControllerTest {
     }
 
     @Test
+    @DisplayName("일괄 반려 — JSON 숫자(Integer) id로도 500 없이 처리된다(기존 캐스팅 버그 수정)")
+    void 일괄반려_정수id() throws Exception {
+        Long a = 문서만들기(formTemplate, "{}", false);
+        Long b = 문서만들기(formTemplate, "{}", false);
+        MvcResult r = 보낸다(put("/api/v1/approvals/bulk-reject?processedBy=1&processedByName=김원장"),
+                "{\"ids\":[" + a + "," + b + "],\"reason\":\"사유\"}", false);
+        assertThat(r.getResponse().getStatus()).isEqualTo(200);
+        assertThat(본다(r).get("approvals")).hasSize(2);
+        flush();
+        assertThat(requestRepository.findById(a).orElseThrow().getStatus()).isEqualTo(ApprovalStatus.REJECTED);
+    }
+
+    @Test
     @DisplayName("활성 양식 목록 — 헤더 없으면 문서형 제외, 있으면 포함")
     void 활성양식_헤더() throws Exception {
         flush();

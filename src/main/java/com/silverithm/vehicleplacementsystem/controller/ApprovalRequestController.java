@@ -494,8 +494,10 @@ public class ApprovalRequestController {
             @RequestHeader(value = ApprovalDocSupport.DOC_HEADER, required = false) String docHeader) {
 
         try {
-            @SuppressWarnings("unchecked")
-            List<Long> ids = (List<Long>) body.get("ids");
+            // JSON 숫자는 Integer로 오므로 Long으로 캐스팅하면 터진다 — Number로 받아 바꾼다
+            List<Long> ids = ((List<?>) body.get("ids")).stream()
+                    .map(o -> ((Number) o).longValue())
+                    .collect(java.util.stream.Collectors.toList());
             approvalService.requireDocCapableClient(ids, ApprovalDocSupport.isDocClient(docHeader));
             String reason = (String) body.get("reason");
             log.info("[Approval API] 일괄 반려: ids={}, processedBy={}", ids.size(), processedByName);
