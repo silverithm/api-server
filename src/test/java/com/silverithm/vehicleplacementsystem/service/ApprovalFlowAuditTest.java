@@ -218,8 +218,11 @@ class ApprovalFlowAuditTest {
         assertThat(auditService.search(로그인, 9999L, null, null, null, null, 0, 50).getTotalElements()).isZero();
 
         String csv = new String(auditService.exportCsv(로그인, id, null, "VIEW", null, null), java.nio.charset.StandardCharsets.UTF_8);
-        assertThat(csv).startsWith("\uFEFF시각,동작,사람,문서번호,상세,IP");
+        assertThat(csv).startsWith("\uFEFF시각,동작,사람,문서번호,문서 제목,상세,IP");
         assertThat(csv).contains("\"'=SUM(A1),이수나\"\"\"");
+        var logs = auditService.search(로그인, id, null, "VIEW", null, null, 0, 50).getContent();
+        assertThat(auditService.titlesOf(로그인, logs)).containsEntry(id, "물품 구매 요청");
+        assertThat(csv).contains(",물품 구매 요청,");
         assertThat(ApprovalAuditService.csv("  =HYPERLINK(1)")).startsWith("'");
         assertThat(ApprovalAuditService.csv("\n=1")).contains("'");
     }

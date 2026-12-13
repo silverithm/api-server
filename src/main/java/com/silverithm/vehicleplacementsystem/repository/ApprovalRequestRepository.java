@@ -18,6 +18,10 @@ import java.util.List;
 @Repository
 public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest, Long> {
 
+    /** 감사 로그용 제목만 한 번에 — 본문(form_data)은 읽지 않는다 */
+    @Query("SELECT a.id, a.title FROM ApprovalRequest a WHERE a.company.id = :companyId AND a.id IN :ids")
+    List<Object[]> findTitlesByIds(@Param("companyId") Long companyId, @Param("ids") java.util.Collection<Long> ids);
+
     List<ApprovalRequest> findByCompanyOrderByCreatedAtDesc(Company company);
 
     List<ApprovalRequest> findByCompanyIdOrderByCreatedAtDesc(Long companyId);

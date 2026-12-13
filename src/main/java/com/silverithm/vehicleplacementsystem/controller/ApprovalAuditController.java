@@ -43,7 +43,12 @@ public class ApprovalAuditController {
             Page<ApprovalAuditLog> result = service.search(userDetails, requestId, actorId, action,
                     from == null ? null : from.atStartOfDay(), to == null ? null : to.plusDays(1).atStartOfDay(), page, size);
             Map<String, Object> body = new LinkedHashMap<>();
-            body.put("logs", result.getContent().stream().map(ApprovalAuditController::toMap).toList());
+            Map<Long, String> titles = service.titlesOf(userDetails, result.getContent());
+            body.put("logs", result.getContent().stream().map(l -> {
+                Map<String, Object> m = toMap(l);
+                m.put("requestTitle", titles.get(l.getRequestId()));   // 지워진 문서는 null
+                return m;
+            }).toList());
             body.put("total", result.getTotalElements());
             body.put("page", result.getNumber());
             body.put("size", result.getSize());

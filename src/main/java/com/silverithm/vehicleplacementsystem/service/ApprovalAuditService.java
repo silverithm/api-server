@@ -181,6 +181,25 @@ public class ApprovalAuditService {
                 PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 200)));
     }
 
+    /** 로그 행들의 문서 제목(requestId → 제목). 지워진 문서는 빠진다. IN 쿼리를 500개씩 묶어 날린다 */
+    @Transactional(readOnly = true)
+    public Map<Long, String> titlesOf(UserDetails userDetails, List<ApprovalAuditLog> rows) {
+        ApprovalAccessService.CallerIdentity caller = accessService.resolveCaller(userDetails);
+        List<Long> ids = rows.stream().map(ApprovalAuditLog::getRequestId).filter(java.util.Objects::nonNull)
+                .distinct().toList();
+        Map<Long, String> out = new java.util.HashMap<>();
+        if (caller == null) {
+            return out;
+        }
+        for (int i = 0; i < ids.size(); i += 500) {
+            for (Object[] r : requestRepository.findTitlesByIds(caller.companyId(),
+                    ids.subList(i, Math.min(i + 500, ids.size())))) {
+                out.put((Long) r[0], (String) r[1]);
+            }
+        }
+        return out;
+    }
+
     @Transactional(readOnly = true)
     public byte[] exportCsv(UserDetails userDetails, Long requestId, Long actorId, String action,
                             LocalDateTime from, LocalDateTime to) {
@@ -189,12 +208,14 @@ public class ApprovalAuditService {
                 from == null ? LocalDateTime.of(2000, 1, 1, 0, 0) : from,
                 to == null ? LocalDateTime.now().plusDays(1) : to,
                 PageRequest.of(0, MAX_EXPORT_ROWS)).getContent();
-        StringBuilder sb = new StringBuilder("\uFEFF시각,동작,사람,문서번호,상세,IP\r\n");
+        Map<Long, String> titles = titlesOf(userDetails, rows);
+        StringBuilder sb = new StringBuilder("\uFEFF시각,동작,사람,문서번호,문서 제목,상세,IP\r\n");
         for (ApprovalAuditLog l : rows) {
             sb.append(csv(String.valueOf(l.getCreatedAt()))).append(',')
                     .append(csv(l.getAction())).append(',')
                     .append(csv(l.getActorName())).append(',')
                     .append(l.getRequestId() == null ? "" : l.getRequestId()).append(',')
+                    .append(csv(titles.get(l.getRequestId()))).append(',')
                     .append(csv(l.getDetail())).append(',')
                     .append(csv(l.getIp())).append("\r\n");
         }
