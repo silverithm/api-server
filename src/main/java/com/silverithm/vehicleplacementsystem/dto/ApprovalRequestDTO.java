@@ -2,6 +2,7 @@ package com.silverithm.vehicleplacementsystem.dto;
 
 import com.silverithm.vehicleplacementsystem.entity.ApprovalRequest;
 import com.silverithm.vehicleplacementsystem.entity.ApprovalRequest.ApprovalStatus;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -59,6 +60,14 @@ public class ApprovalRequestDTO {
     private String externalDocNumber;
     /** 대표 첨부(attachmentUrl) 외의 딸린 파일들 */
     private List<ApprovalAttachmentDTO> extraAttachments;
+
+    /** 문서형 임시저장 충돌 감지 번호 — 문서형 양식 기안에만 실린다(칸 조립식 응답에는 필드 자체가 없다) */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer docRev;
+
+    /** X-Carev-Doc 헤더가 없는 옛 클라이언트가 문서형 본문을 요청했을 때의 안내 문구 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String docBlockedMessage;
 
     public static ApprovalRequestDTO from(ApprovalRequest request) {
         return ApprovalRequestDTO.builder()

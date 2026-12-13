@@ -90,7 +90,8 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
            + "     OR LOWER(a.docNumberDisplay) LIKE LOWER(CONCAT('%', :searchQuery, '%')) "
            + "     OR LOWER(a.externalDocNumber) LIKE LOWER(CONCAT('%', :searchQuery, '%')) "
            + "     OR LOWER(a.attachmentFileName) LIKE LOWER(CONCAT('%', :searchQuery, '%')) "
-           + "     OR LOWER(a.formData) LIKE LOWER(CONCAT('%', :searchQuery, '%')) "
+           + "     OR (a.docText IS NULL AND LOWER(a.formData) LIKE LOWER(CONCAT('%', :searchQuery, '%'))) "
+           + "     OR LOWER(a.docText) LIKE LOWER(CONCAT('%', :searchQuery, '%')) "
            + "     OR EXISTS (SELECT 1 FROM ApprovalStep s2 WHERE s2.approvalRequest = a "
            + "                AND LOWER(s2.approverName) LIKE LOWER(CONCAT('%', :searchQuery, '%'))) "
            + "     OR EXISTS (SELECT 1 FROM ApprovalRequestViewer v2 WHERE v2.approvalRequest = a "
@@ -138,6 +139,9 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
     List<String> findExistingExternalDocNumbers(
             @Param("companyId") Long companyId,
             @Param("docNumbers") Collection<String> docNumbers);
+
+    /** 재기안 사슬을 아래로 따라갈 때 — 이 문서를 원본으로 삼아 고쳐 올린 기안들 */
+    List<ApprovalRequest> findByRevisedFromId(Long revisedFromId);
 
     Long countByCompanyIdAndStatus(Long companyId, ApprovalStatus status);
 

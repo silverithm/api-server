@@ -5,6 +5,8 @@ import com.silverithm.vehicleplacementsystem.dto.ApprovalTemplateVersionDTO;
 import com.silverithm.vehicleplacementsystem.exception.CustomException;
 import com.silverithm.vehicleplacementsystem.dto.CreateApprovalTemplateRequestDTO;
 import com.silverithm.vehicleplacementsystem.dto.ReorderApprovalTemplatesRequestDTO;
+import com.silverithm.vehicleplacementsystem.exception.ApprovalDocException;
+import com.silverithm.vehicleplacementsystem.service.ApprovalDocSupport;
 import com.silverithm.vehicleplacementsystem.service.ApprovalTemplateService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -52,11 +54,13 @@ public class ApprovalTemplateController {
      * 활성화된 양식 목록 조회 (직원용)
      */
     @GetMapping("/active")
-    public ResponseEntity<Map<String, Object>> getActiveTemplates(@RequestParam Long companyId) {
+    public ResponseEntity<Map<String, Object>> getActiveTemplates(
+            @RequestParam Long companyId,
+            @RequestHeader(value = ApprovalDocSupport.DOC_HEADER, required = false) String docHeader) {
         try {
             log.info("[ApprovalTemplate API] 활성 양식 조회: companyId={}", companyId);
 
-            List<ApprovalTemplateDTO> templates = templateService.getActiveTemplates(companyId);
+            List<ApprovalTemplateDTO> templates = templateService.getActiveTemplates(companyId, ApprovalDocSupport.isDocClient(docHeader));
 
             return ResponseEntity.ok()
                     .headers(getCorsHeaders())
@@ -113,6 +117,10 @@ public class ApprovalTemplateController {
                             "message", "양식이 등록되었습니다."
                     ));
 
+        } catch (ApprovalDocException e) {
+            return ResponseEntity.status(e.getStatus())
+                    .headers(getCorsHeaders())
+                    .body(e.body());
         } catch (Exception e) {
             log.error("[ApprovalTemplate API] 등록 오류:", e);
             return ResponseEntity.internalServerError()
@@ -142,6 +150,10 @@ public class ApprovalTemplateController {
                             "message", "양식이 수정되었습니다."
                     ));
 
+        } catch (ApprovalDocException e) {
+            return ResponseEntity.status(e.getStatus())
+                    .headers(getCorsHeaders())
+                    .body(e.body());
         } catch (Exception e) {
             log.error("[ApprovalTemplate API] 수정 오류:", e);
             return ResponseEntity.internalServerError()
@@ -311,7 +323,7 @@ public class ApprovalTemplateController {
         HttpHeaders headers = new HttpHeaders();
         headers.add("Access-Control-Allow-Origin", "*");
         headers.add("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-        headers.add("Access-Control-Allow-Headers", "Content-Type, Authorization");
+        headers.add("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Carev-Doc");
         headers.add("Cache-Control", "no-cache, no-store, must-revalidate");
         headers.add("Pragma", "no-cache");
         headers.add("Expires", "0");

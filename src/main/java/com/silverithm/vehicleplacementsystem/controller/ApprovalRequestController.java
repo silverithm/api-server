@@ -8,7 +8,9 @@ import com.silverithm.vehicleplacementsystem.dto.ApprovalViewerCandidatesDTO;
 import com.silverithm.vehicleplacementsystem.dto.ApproverCandidateDTO;
 import com.silverithm.vehicleplacementsystem.dto.CreateApprovalRequestDTO;
 import com.silverithm.vehicleplacementsystem.dto.UpdateApprovalAttachmentRequestDTO;
+import com.silverithm.vehicleplacementsystem.exception.ApprovalDocException;
 import com.silverithm.vehicleplacementsystem.service.ApprovalAccessService;
+import com.silverithm.vehicleplacementsystem.service.ApprovalDocSupport;
 import com.silverithm.vehicleplacementsystem.service.ApprovalImportService;
 import com.silverithm.vehicleplacementsystem.service.ApprovalImportTemplateWriter;
 import com.silverithm.vehicleplacementsystem.service.ApprovalRequestService;
@@ -117,11 +119,12 @@ public class ApprovalRequestController {
      */
     @GetMapping("/{id}")
     public ResponseEntity<Map<String, Object>> getApproval(@AuthenticationPrincipal UserDetails userDetails,
-                                                          @PathVariable Long id) {
+                                                          @PathVariable Long id,
+                                                          @RequestHeader(value = ApprovalDocSupport.DOC_HEADER, required = false) String docHeader) {
         try {
             log.info("[Approval API] 결재 상세 조회: id={}", id);
 
-            ApprovalRequestDTO approval = approvalService.getApprovalRequest(id, userDetails);
+            ApprovalRequestDTO approval = approvalService.getApprovalRequest(id, userDetails, ApprovalDocSupport.isDocClient(docHeader));
 
             return ResponseEntity.ok()
                     .headers(getCorsHeaders())
@@ -179,6 +182,8 @@ public class ApprovalRequestController {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
                     .headers(getCorsHeaders())
                     .body(Map.of("error", e.getMessage()));
+        } catch (ApprovalDocException e) {
+            return docError(e);
         } catch (Exception e) {
             log.error("[Approval API] 생성 오류:", e);
             return ResponseEntity.internalServerError()
@@ -207,6 +212,8 @@ public class ApprovalRequestController {
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest()
                     .headers(getCorsHeaders()).body(Map.of("error", e.getMessage()));
+        } catch (ApprovalDocException e) {
+            return docError(e);
         } catch (Exception e) {
             if (isNotFound(e)) {
                 return notFoundResponse(id);
@@ -238,6 +245,8 @@ public class ApprovalRequestController {
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest()
                     .headers(getCorsHeaders()).body(Map.of("error", e.getMessage()));
+        } catch (ApprovalDocException e) {
+            return docError(e);
         } catch (Exception e) {
             if (isNotFound(e)) {
                 return notFoundResponse(id);
@@ -343,9 +352,11 @@ public class ApprovalRequestController {
             @RequestParam String processedByName,
             @RequestParam(required = false, defaultValue = "false") boolean force,
             @RequestBody(required = false) ApproveRequestDTO body,
-            @AuthenticationPrincipal UserDetails userDetails) {
+            @AuthenticationPrincipal UserDetails userDetails,
+            @RequestHeader(value = ApprovalDocSupport.DOC_HEADER, required = false) String docHeader) {
 
         try {
+            approvalService.requireDocCapableClient(List.of(id), ApprovalDocSupport.isDocClient(docHeader));
             log.info("[Approval API] 결재 승인: id={}, processedBy={}, force={}", id, processedByName, force);
 
             String signatureBase64 = body != null ? body.getSignatureBase64() : null;
@@ -374,6 +385,8 @@ public class ApprovalRequestController {
             return ResponseEntity.badRequest()
                     .headers(getCorsHeaders())
                     .body(Map.of("error", e.getMessage()));
+        } catch (ApprovalDocException e) {
+            return docError(e);
         } catch (Exception e) {
             if (isNotFound(e)) {
                 return notFoundResponse(id);
@@ -395,9 +408,11 @@ public class ApprovalRequestController {
             @RequestParam String processedByName,
             @RequestParam(required = false, defaultValue = "false") boolean force,
             @RequestBody Map<String, String> body,
-            @AuthenticationPrincipal UserDetails userDetails) {
+            @AuthenticationPrincipal UserDetails userDetails,
+            @RequestHeader(value = ApprovalDocSupport.DOC_HEADER, required = false) String docHeader) {
 
         try {
+            approvalService.requireDocCapableClient(List.of(id), ApprovalDocSupport.isDocClient(docHeader));
             String reason = body.get("reason");
             log.info("[Approval API] 결재 반려: id={}, processedBy={}, force={}", id, processedByName, force);
 
@@ -417,6 +432,8 @@ public class ApprovalRequestController {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
                     .headers(getCorsHeaders())
                     .body(Map.of("error", e.getMessage()));
+        } catch (ApprovalDocException e) {
+            return docError(e);
         } catch (Exception e) {
             if (isNotFound(e)) {
                 return notFoundResponse(id);
@@ -436,10 +453,12 @@ public class ApprovalRequestController {
             @RequestParam String processedBy,
             @RequestParam String processedByName,
             @RequestBody Map<String, List<Long>> body,
-            @AuthenticationPrincipal UserDetails userDetails) {
+            @AuthenticationPrincipal UserDetails userDetails,
+            @RequestHeader(value = ApprovalDocSupport.DOC_HEADER, required = false) String docHeader) {
 
         try {
             List<Long> ids = body.get("ids");
+            approvalService.requireDocCapableClient(ids, ApprovalDocSupport.isDocClient(docHeader));
             log.info("[Approval API] 일괄 승인: ids={}, processedBy={}", ids.size(), processedByName);
 
             List<ApprovalRequestDTO> approvals = approvalService.bulkApprove(ids, processedBy, processedByName,
@@ -453,6 +472,8 @@ public class ApprovalRequestController {
                             "message", approvals.size() + "건의 결재가 승인되었습니다."
                     ));
 
+        } catch (ApprovalDocException e) {
+            return docError(e);
         } catch (Exception e) {
             log.error("[Approval API] 일괄 승인 오류:", e);
             return ResponseEntity.internalServerError()
@@ -469,11 +490,13 @@ public class ApprovalRequestController {
             @RequestParam String processedBy,
             @RequestParam String processedByName,
             @RequestBody Map<String, Object> body,
-            @AuthenticationPrincipal UserDetails userDetails) {
+            @AuthenticationPrincipal UserDetails userDetails,
+            @RequestHeader(value = ApprovalDocSupport.DOC_HEADER, required = false) String docHeader) {
 
         try {
             @SuppressWarnings("unchecked")
             List<Long> ids = (List<Long>) body.get("ids");
+            approvalService.requireDocCapableClient(ids, ApprovalDocSupport.isDocClient(docHeader));
             String reason = (String) body.get("reason");
             log.info("[Approval API] 일괄 반려: ids={}, processedBy={}", ids.size(), processedByName);
 
@@ -488,6 +511,8 @@ public class ApprovalRequestController {
                             "message", approvals.size() + "건의 결재가 반려되었습니다."
                     ));
 
+        } catch (ApprovalDocException e) {
+            return docError(e);
         } catch (Exception e) {
             log.error("[Approval API] 일괄 반려 오류:", e);
             return ResponseEntity.internalServerError()
@@ -528,6 +553,35 @@ public class ApprovalRequestController {
             return ResponseEntity.internalServerError()
                     .headers(getCorsHeaders())
                     .body(Map.of("error", "결재 취소 중 오류가 발생했습니다: " + e.getMessage()));
+        }
+    }
+
+    /**
+     * 재기안 사슬(같은 문서의 모든 차수) — 본문 비교용
+     */
+    @GetMapping("/{id}/revisions")
+    public ResponseEntity<Map<String, Object>> getRevisions(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @PathVariable Long id,
+            @RequestHeader(value = ApprovalDocSupport.DOC_HEADER, required = false) String docHeader) {
+        try {
+            List<Map<String, Object>> revisions =
+                    approvalService.getRevisions(id, userDetails, ApprovalDocSupport.isDocClient(docHeader));
+            return ResponseEntity.ok()
+                    .headers(getCorsHeaders())
+                    .body(Map.of("revisions", revisions));
+        } catch (SecurityException e) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .headers(getCorsHeaders())
+                    .body(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            if (isNotFound(e)) {
+                return notFoundResponse(id);
+            }
+            log.error("[Approval API] 재기안 사슬 조회 오류:", e);
+            return ResponseEntity.internalServerError()
+                    .headers(getCorsHeaders())
+                    .body(Map.of("error", "재기안 이력 조회 중 오류가 발생했습니다: " + e.getMessage()));
         }
     }
 
@@ -693,6 +747,13 @@ public class ApprovalRequestController {
      * 앱이 목록을 새로 받기 전에 지워진 문서를 열거나 반려하려 할 때 생긴다 (2026-09-22 777번).
      * 앱은 404 또는 이 문구를 보고 목록에서 그 문서를 뺀다.
      */
+    private ResponseEntity<Map<String, Object>> docError(ApprovalDocException e) {
+        log.warn("[Approval API] 문서형 거절: {} {}", e.getCode(), e.getMessage());
+        return ResponseEntity.status(e.getStatus())
+                .headers(getCorsHeaders())
+                .body(e.body());
+    }
+
     private static boolean isNotFound(Exception e) {
         return e.getMessage() != null && e.getMessage().contains("찾을 수 없습니다");
     }
@@ -715,7 +776,7 @@ public class ApprovalRequestController {
         HttpHeaders headers = new HttpHeaders();
         headers.add("Access-Control-Allow-Origin", "*");
         headers.add("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-        headers.add("Access-Control-Allow-Headers", "Content-Type, Authorization");
+        headers.add("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Carev-Doc");
         headers.add("Cache-Control", "no-cache, no-store, must-revalidate");
         headers.add("Pragma", "no-cache");
         headers.add("Expires", "0");

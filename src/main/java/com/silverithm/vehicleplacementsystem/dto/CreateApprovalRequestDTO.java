@@ -55,6 +55,12 @@ public class CreateApprovalRequestDTO {
      */
     private Boolean draft;
 
+    /**
+     * 문서형 임시저장 충돌 감지용 — 내가 마지막으로 받은 doc_rev. 서버 값과 다르면 409(DOC_CONFLICT).
+     * 보내지 않으면(옛 클라이언트·칸 조립식) 검사하지 않는다.
+     */
+    private Integer expectedDocRev;
+
     public boolean isDraft() {
         return Boolean.TRUE.equals(draft);
     }

@@ -8,6 +8,7 @@ import com.silverithm.vehicleplacementsystem.entity.ApprovalTemplate;
 import com.silverithm.vehicleplacementsystem.entity.ApprovalTemplateVersion;
 import com.silverithm.vehicleplacementsystem.entity.ApprovalTemplateViewer;
 import com.silverithm.vehicleplacementsystem.entity.Company;
+import com.silverithm.vehicleplacementsystem.exception.ApprovalDocException;
 import com.silverithm.vehicleplacementsystem.repository.ApprovalRequestRepository;
 import com.silverithm.vehicleplacementsystem.repository.ApprovalTemplateRepository;
 import com.silverithm.vehicleplacementsystem.repository.CompanyRepository;
@@ -50,8 +51,18 @@ public class ApprovalTemplateService {
     // 활성화된 양식만 조회 (직원용) — 기안 작성 화면의 양식 선택도 이 순서를 그대로 따른다
     @Transactional(readOnly = true)
     public List<ApprovalTemplateDTO> getActiveTemplates(Long companyId) {
+        return getActiveTemplates(companyId, true);
+    }
+
+    /**
+     * @param docClient 요청 헤더 X-Carev-Doc 가 있는 새 클라이언트인지. 없으면(옛 앱) 문서형(doc) 양식을 뺀다 —
+     *                  옛 앱이 문서형 양식으로 기안을 시작하지 못하게.
+     */
+    @Transactional(readOnly = true)
+    public List<ApprovalTemplateDTO> getActiveTemplates(Long companyId, boolean docClient) {
         return templateRepository.findByCompanyIdAndIsActiveTrueOrderBySortOrderAscCreatedAtDesc(companyId)
                 .stream()
+                .filter(t -> docClient || !ApprovalDocSupport.isDocTemplate(t))
                 .map(ApprovalTemplateDTO::from)
                 .collect(Collectors.toList());
     }
@@ -75,13 +86,21 @@ public class ApprovalTemplateService {
                 .map(t -> t.getSortOrder() + 1)
                 .orElse(0);
 
+        String templateType = request.getTemplateType() != null ? request.getTemplateType() : "file";
+        String formSchema = request.getFormSchema();
+        if (ApprovalDocSupport.TYPE_DOC.equals(templateType)) {
+            // 문서형(시험용) — 회사에서 켜져 있어야 하고, 본문 HTML은 소독해서 저장한다
+            requireDocEnabled(company);
+            formSchema = ApprovalDocSupport.prepareTemplateSchema(formSchema);
+        }
+
         ApprovalTemplate template = ApprovalTemplate.builder()
                 .company(company)
                 .name(request.getName())
                 .description(request.getDescription())
                 .category(request.getCategory())
-                .templateType(request.getTemplateType() != null ? request.getTemplateType() : "file")
-                .formSchema(request.getFormSchema())
+                .templateType(templateType)
+                .formSchema(formSchema)
                 .defaultApprovalLine(request.getDefaultApprovalLine())
                 .fileUrl(request.getFileUrl())
                 .fileName(request.getFileName())
@@ -105,6 +124,12 @@ public class ApprovalTemplateService {
         ApprovalTemplate template = templateRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("양식을 찾을 수 없습니다: " + id));
         resourceScopeGuard.requireSameCompany(template.getCompany());
+        String effectiveType = request.getTemplateType() != null ? request.getTemplateType() : template.getTemplateType();
+        String formSchema = request.getFormSchema();
+        if (ApprovalDocSupport.TYPE_DOC.equals(effectiveType)) {
+            requireDocEnabled(template.getCompany());
+            formSchema = ApprovalDocSupport.prepareTemplateSchema(formSchema);
+        }
         // 고치기 전 모습이 기록에 없으면 먼저 남긴다 — 이번 수정이 잘못돼도 되돌아갈 곳
         versionService.ensureBaseline(template);
 
@@ -114,7 +139,7 @@ public class ApprovalTemplateService {
         if (request.getTemplateType() != null) {
             template.setTemplateType(request.getTemplateType());
         }
-        template.setFormSchema(request.getFormSchema());
+        template.setFormSchema(formSchema);
         template.setDefaultApprovalLine(request.getDefaultApprovalLine());
         template.setFileUrl(request.getFileUrl());
         template.setFileName(request.getFileName());
@@ -127,6 +152,12 @@ public class ApprovalTemplateService {
                 saved.getId(), saved.getName(), saved.getDefaultViewers().size());
 
         return ApprovalTemplateDTO.from(saved);
+    }
+
+    private void requireDocEnabled(Company company) {
+        if (company == null || !company.isApprovalDocEnabled()) {
+            throw ApprovalDocException.disabled();
+        }
     }
 
     // 양식 버전 기록 — 최근 것부터

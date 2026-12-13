@@ -20,6 +20,7 @@ import com.silverithm.vehicleplacementsystem.entity.AppUser;
 import com.silverithm.vehicleplacementsystem.entity.Company;
 import com.silverithm.vehicleplacementsystem.entity.DocumentNumberCounter;
 import com.silverithm.vehicleplacementsystem.entity.Member;
+import com.silverithm.vehicleplacementsystem.exception.ApprovalDocException;
 import com.silverithm.vehicleplacementsystem.repository.ApprovalRequestRepository;
 import com.silverithm.vehicleplacementsystem.repository.ApprovalTemplateRepository;
 import com.silverithm.vehicleplacementsystem.repository.CompanyRepository;
@@ -122,7 +123,7 @@ public class ApprovalRequestService {
                         scope.refId(),
                         scope.positionId())
                 .stream()
-                .map(this::toDTO)
+                .map(this::toListDTO)
                 .collect(Collectors.toList());
     }
 
@@ -159,18 +160,106 @@ public class ApprovalRequestService {
     public List<ApprovalRequestDTO> getMyApprovalRequests(String requesterId) {
         return requestRepository.findByRequesterIdOrderByCreatedAtDesc(requesterId)
                 .stream()
-                .map(this::toDTO)
+                .map(this::toListDTO)
                 .collect(Collectors.toList());
     }
 
     // 결재 요청 상세 조회 — 열람 권한이 있는 사람만
     @Transactional(readOnly = true)
     public ApprovalRequestDTO getApprovalRequest(Long id, UserDetails userDetails) {
+        return getApprovalRequest(id, userDetails, true);
+    }
+
+    /**
+     * @param docClient X-Carev-Doc 헤더가 있는 새 클라이언트인지. 아니면 문서형 본문은 가리고 안내 문구만 준다.
+     */
+    @Transactional(readOnly = true)
+    public ApprovalRequestDTO getApprovalRequest(Long id, UserDetails userDetails, boolean docClient) {
         ApprovalRequest request = requestRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("결재 요청을 찾을 수 없습니다: " + id));
         resourceScopeGuard.requireSameCompany(request.getCompany());
         accessService.requireCanView(accessService.resolveCaller(userDetails), request);
-        return toDTO(request);
+        ApprovalRequestDTO dto = toDTO(request);
+        if (!docClient && ApprovalDocSupport.isDocRequest(request)) {
+            dto.setFormData("{\"__blocked\":true}");
+            dto.setDocBlockedMessage(ApprovalDocException.clientTooOld().getMessage());
+        }
+        return dto;
+    }
+
+    /**
+     * 구버전 클라이언트(X-Carev-Doc 없음)가 문서형 문서를 승인·반려하지 못하게 막는다.
+     * 대상 중 하나라도 문서형이면 403(DOC_CLIENT_TOO_OLD). 없는 id는 건너뛴다(원래 흐름이 처리).
+     */
+    @Transactional(readOnly = true)
+    public void requireDocCapableClient(java.util.Collection<?> ids, boolean docClient) {
+        if (docClient || ids == null) {
+            return;
+        }
+        for (Object raw : ids) {
+            // 일괄 반려는 JSON 숫자가 Integer로 올 수 있어 Number로 받는다
+            Long id = raw instanceof Number n ? n.longValue() : null;
+            if (id != null && requestRepository.findById(id).map(ApprovalDocSupport::isDocRequest).orElse(false)) {
+                throw ApprovalDocException.clientTooOld();
+            }
+        }
+    }
+
+    /**
+     * 재기안 사슬(같은 문서의 모든 차수) — 차수 오름차순. 열람 권한은 상세와 같고,
+     * 문서형 양식이면 본문(formData)도 싣는다(비교 화면용). 남의 임시저장은 뺀다.
+     */
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> getRevisions(Long id, UserDetails userDetails, boolean docClient) {
+        ApprovalRequest request = requestRepository.findById(id)
+                .orElseThrow(() -> new RuntimeException("결재 요청을 찾을 수 없습니다: " + id));
+        resourceScopeGuard.requireSameCompany(request.getCompany());
+        CallerIdentity caller = accessService.resolveCaller(userDetails);
+        accessService.requireCanView(caller, request);
+
+        ApprovalRequest root = request;
+        Set<Long> guard = new HashSet<>();
+        while (root.getRevisedFrom() != null && guard.add(root.getId())) {
+            root = root.getRevisedFrom();
+        }
+
+        List<ApprovalRequest> chain = new ArrayList<>();
+        Set<Long> visited = new HashSet<>();
+        java.util.ArrayDeque<ApprovalRequest> queue = new java.util.ArrayDeque<>();
+        queue.add(root);
+        while (!queue.isEmpty()) {
+            ApprovalRequest current = queue.poll();
+            if (!visited.add(current.getId())) {
+                continue;
+            }
+            chain.add(current);
+            queue.addAll(requestRepository.findByRevisedFromId(current.getId()));
+        }
+        chain.sort(java.util.Comparator.comparing((ApprovalRequest r) -> r.getRevision() == null ? 1 : r.getRevision())
+                .thenComparing(ApprovalRequest::getId));
+
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (ApprovalRequest r : chain) {
+            boolean own = caller != null && caller.legacyId().equals(r.getRequesterId());
+            if (r.getStatus() == ApprovalStatus.DRAFT && !own) {
+                continue;
+            }
+            if (!r.getId().equals(request.getId()) && !accessService.canView(caller, r)) {
+                continue;
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", r.getId());
+            row.put("revision", r.getRevision());
+            row.put("status", r.getStatus());
+            row.put("title", r.getTitle());
+            row.put("requesterName", r.getRequesterName());
+            row.put("createdAt", r.getCreatedAt());
+            if (ApprovalDocSupport.isDocRequest(r)) {
+                row.put("formData", docClient ? r.getFormData() : "{\"__blocked\":true}");
+            }
+            result.add(row);
+        }
+        return result;
     }
 
     // 결재 요청 생성 (직원)
@@ -192,6 +281,15 @@ public class ApprovalRequestService {
         // 반려 건을 고쳐 올리는 경우 — 원본에 잇는다. 원본은 그대로 반려로 남는다.
         ApprovalRequest revisedFrom = resolveRevisedFrom(dto.getRevisedFromId(), companyId, requesterId);
 
+        // 문서형(doc) 양식 — 본문을 소독하고 검색용 글자를 뽑는다. 상신이면 필수 칸도 본다.
+        String formData = dto.getFormData();
+        String docText = null;
+        if (ApprovalDocSupport.isDocTemplate(template)) {
+            ApprovalDocSupport.PreparedBody body = ApprovalDocSupport.prepareRequestBody(formData, !asDraft);
+            formData = body.formData();
+            docText = body.docText();
+        }
+
         ApprovalRequest request = ApprovalRequest.builder()
                 .company(company)
                 .template(template)
@@ -199,7 +297,8 @@ public class ApprovalRequestService {
                 .requesterId(requesterId)
                 .requesterName(requesterName)
                 .status(asDraft ? ApprovalStatus.DRAFT : ApprovalStatus.PENDING)
-                .formData(dto.getFormData())
+                .formData(formData)
+                .docText(docText)
                 .attachmentUrl(dto.getAttachmentUrl())
                 .attachmentFileName(dto.getAttachmentFileName())
                 .attachmentFileSize(dto.getAttachmentFileSize())
@@ -243,7 +342,12 @@ public class ApprovalRequestService {
         ApprovalRequest request = requireOwnDraft(id, userDetails);
 
         request.setTitle(dto.getTitle());
-        request.setFormData(dto.getFormData());
+        if (ApprovalDocSupport.isDocRequest(request)) {
+            requireDocRevMatches(request, dto.getExpectedDocRev());
+            applyDocBody(request, dto.getFormData(), false);
+        } else {
+            request.setFormData(dto.getFormData());
+        }
         request.setAttachmentUrl(dto.getAttachmentUrl());
         request.setAttachmentFileName(dto.getAttachmentFileName());
         request.setAttachmentFileSize(dto.getAttachmentFileSize());
@@ -264,9 +368,22 @@ public class ApprovalRequestService {
     public ApprovalRequestDTO submitDraft(Long id, UserDetails userDetails, CreateApprovalRequestDTO dto) {
         ApprovalRequest request = requireOwnDraft(id, userDetails);
 
+        boolean isDoc = ApprovalDocSupport.isDocRequest(request);
+        if (isDoc && dto == null) {
+            // 본문을 새로 받지 않아도 저장돼 있는 본문의 필수 칸은 상신 때 다시 본다
+            ApprovalDocSanitizer.firstEmptyRequiredLabel(ApprovalDocSupport.readStoredHtml(request.getFormData()))
+                    .ifPresent(label -> {
+                        throw new ApprovalDocException(400, "DOC_REQUIRED", "‘" + label + "’을 입력해 주세요");
+                    });
+        }
         if (dto != null) {
             request.setTitle(dto.getTitle());
-            request.setFormData(dto.getFormData());
+            if (isDoc) {
+                requireDocRevMatches(request, dto.getExpectedDocRev());
+                applyDocBody(request, dto.getFormData(), true);
+            } else {
+                request.setFormData(dto.getFormData());
+            }
             request.setAttachmentUrl(dto.getAttachmentUrl());
             request.setAttachmentFileName(dto.getAttachmentFileName());
             request.setAttachmentFileSize(dto.getAttachmentFileSize());
@@ -316,6 +433,24 @@ public class ApprovalRequestService {
         }
 
         return origin;
+    }
+
+    /** 문서형 임시저장 충돌 감지 — 보낸 번호가 있고 서버 번호와 다르면 409 */
+    private void requireDocRevMatches(ApprovalRequest request, Integer expectedDocRev) {
+        int serverRev = request.getDocRev() == null ? 0 : request.getDocRev();
+        if (expectedDocRev != null && expectedDocRev != serverRev) {
+            throw new ApprovalDocException(409, "DOC_CONFLICT", "다른 곳에서 먼저 고쳤어요")
+                    .with("serverRev", serverRev)
+                    .with("updatedAt", request.getUpdatedAt() == null ? null : request.getUpdatedAt().toString());
+        }
+    }
+
+    /** 문서형 본문을 소독해 저장하고 doc_text·doc_rev를 갱신한다 */
+    private void applyDocBody(ApprovalRequest request, String formData, boolean submit) {
+        ApprovalDocSupport.PreparedBody body = ApprovalDocSupport.prepareRequestBody(formData, submit);
+        request.setFormData(body.formData());
+        request.setDocText(body.docText());
+        request.setDocRev((request.getDocRev() == null ? 0 : request.getDocRev()) + 1);
     }
 
     private ApprovalRequest requireOwnDraft(Long id, UserDetails userDetails) {
@@ -673,10 +808,39 @@ public class ApprovalRequestService {
         if (!isRequester && !accessService.isCompanyAdmin(caller, request.getCompany().getId())) {
             throw new SecurityException("본인이 상신한 결재만 취소할 수 있습니다.");
         }
+        requireDeletableUnderRetention(request);
 
         requestRepository.deleteById(id);
         log.info("[ApprovalRequest] 결재 요청 삭제: id={}, status={}, by={}",
                 id, request.getStatus(), caller != null ? caller.legacyId() : "unknown");
+    }
+
+    /**
+     * 보존 설정 — 기관이 완료(승인·반려)·이관 문서 삭제 잠금을 켰거나 보존기간(N년)을 정했으면 막는다.
+     * 임시저장·진행 중 취소는 늘 지금대로. 기본값(끔/NULL)이면 아무 일도 하지 않는다.
+     */
+    private void requireDeletableUnderRetention(ApprovalRequest request) {
+        Company company = request.getCompany();
+        if (company == null) {
+            return;
+        }
+        boolean completed = request.getStatus() == ApprovalStatus.APPROVED
+                || request.getStatus() == ApprovalStatus.REJECTED
+                || Boolean.TRUE.equals(request.getIsImported());
+        if (!completed) {
+            return;
+        }
+        if (company.isApprovalDeleteLocked()) {
+            throw new SecurityException("보존 설정 때문에 삭제할 수 없어요");
+        }
+        Integer years = company.getApprovalRetentionYears();
+        if (years != null && years > 0) {
+            LocalDateTime completedAt = request.getProcessedAt() != null
+                    ? request.getProcessedAt() : request.getCreatedAt();
+            if (completedAt != null && LocalDateTime.now().isBefore(completedAt.plusYears(years))) {
+                throw new SecurityException("보존 설정 때문에 삭제할 수 없어요");
+            }
+        }
     }
 
     // ─── 서명/문서번호 헬퍼 ───
@@ -1100,9 +1264,21 @@ public class ApprovalRequestService {
         });
     }
 
+    /** 목록용 — 문서형 본문은 싣지 않는다(상세에서만). 칸 조립식은 toDTO와 같다 */
+    private ApprovalRequestDTO toListDTO(ApprovalRequest request) {
+        ApprovalRequestDTO dto = toDTO(request);
+        if (ApprovalDocSupport.isDocRequest(request)) {
+            dto.setFormData(null);
+        }
+        return dto;
+    }
+
     // DTO 변환 시 S3 URL로 변환
     private ApprovalRequestDTO toDTO(ApprovalRequest request) {
         ApprovalRequestDTO dto = ApprovalRequestDTO.from(request);
+        if (ApprovalDocSupport.isDocRequest(request)) {
+            dto.setDocRev(request.getDocRev() == null ? 0 : request.getDocRev());
+        }
 
         // attachmentUrl이 상대경로인 경우 S3 URL로 변환
         String attachmentUrl = dto.getAttachmentUrl();

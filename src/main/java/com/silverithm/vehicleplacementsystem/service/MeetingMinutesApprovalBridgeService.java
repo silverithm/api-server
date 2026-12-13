@@ -56,7 +56,18 @@ public class MeetingMinutesApprovalBridgeService {
 
     public void registerToApprovalBox(MeetingMinutes minutes) {
         Company company = minutes.getCompany();
-        ApprovalTemplate template = resolveTemplate(company);
+        // 문서형 양식이 켜져 있고 회의록 연동 키가 달린 양식이 있으면 그 양식에 채운다. 없으면 지금까지와 같다.
+        ApprovalTemplate docTemplate = resolveDocTemplate(company);
+        ApprovalTemplate template = docTemplate != null ? docTemplate : resolveTemplate(company);
+        String docText = null;
+        String formData;
+        if (docTemplate != null) {
+            String filled = buildDocHtml(minutes, docTemplate);
+            formData = ApprovalDocSupport.wrapRequestBody(filled);
+            docText = ApprovalDocSanitizer.extractText(filled);
+        } else {
+            formData = buildFormData(minutes, template);
+        }
 
         ApprovalRequest entity = ApprovalRequest.builder()
                 .company(company)
@@ -65,7 +76,8 @@ public class MeetingMinutesApprovalBridgeService {
                 .requesterId(authorLegacyId(minutes))
                 .requesterName(minutes.getAuthorName())
                 .status(ApprovalRequest.ApprovalStatus.APPROVED)
-                .formData(buildFormData(minutes, template))
+                .formData(formData)
+                .docText(docText)
                 .processedAt(LocalDateTime.now())
                 // 결재함 기간 필터에 회의 날짜로 잡히게 한다 (이관 문서의 기안일 보존과 같은 이유)
                 .createdAt(minutes.getMeetingStartAt())
@@ -197,6 +209,7 @@ public class MeetingMinutesApprovalBridgeService {
      */
     private ApprovalTemplate resolveTemplate(Company company) {
         return templateRepository.findByCompanyIdOrderByCreatedAtDesc(company.getId()).stream()
+                .filter(template -> !ApprovalDocSupport.isDocTemplate(template))
                 .filter(template -> TEMPLATE_NAME.equals(template.getName()))
                 .findFirst()
                 .orElseGet(() -> templateRepository.save(ApprovalTemplate.builder()
@@ -208,6 +221,71 @@ public class MeetingMinutesApprovalBridgeService {
                         .formSchema(buildFormSchema())
                         .isActive(false)
                         .build()));
+    }
+
+    /**
+     * 문서형 양식 중 회의록 연동 키가 하나라도 달린 것. 회사에서 문서형이 꺼져 있으면 없다.
+     * 이름이 '회의록'인 양식을 먼저 고른다.
+     */
+    private ApprovalTemplate resolveDocTemplate(Company company) {
+        if (company == null || !company.isApprovalDocEnabled()) {
+            return null;
+        }
+        ApprovalTemplate fallback = null;
+        for (ApprovalTemplate template : templateRepository.findByCompanyIdOrderByCreatedAtDesc(company.getId())) {
+            if (!ApprovalDocSupport.isDocTemplate(template)) {
+                continue;
+            }
+            String html = ApprovalDocSupport.readTemplateHtml(template.getFormSchema());
+            if (html == null || !ApprovalDocSanitizer.hasFieldKey(html)) {
+                continue;
+            }
+            if (TEMPLATE_NAME.equals(template.getName())) {
+                return template;
+            }
+            if (fallback == null) {
+                fallback = template;
+            }
+        }
+        return fallback;
+    }
+
+    /** 양식 HTML의 연동 키 칸에 회의 내용을 채운 소독된 HTML */
+    private String buildDocHtml(MeetingMinutes minutes, ApprovalTemplate template) {
+        java.util.Map<String, String> values = new java.util.LinkedHashMap<>();
+        values.put("meeting_name", minutes.getTitle());
+        values.put("meeting_datetime", meetingWhen(minutes));
+        values.put("meeting_place", minutes.getLocation() != null ? minutes.getLocation() : "");
+        values.put("meeting_attendees", meetingAttendees(minutes));
+        values.put("meeting_content", formatSections(minutes.getSectionsJson()));
+        String html = ApprovalDocSupport.readTemplateHtml(template.getFormSchema());
+        return ApprovalDocSanitizer.fillFieldKeys(html, values);
+    }
+
+    private String meetingWhen(MeetingMinutes minutes) {
+        StringBuilder when = new StringBuilder(minutes.getMeetingStartAt().format(DATE_FORMAT))
+                .append(" ").append(minutes.getMeetingStartAt().format(TIME_FORMAT));
+        if (minutes.getMeetingEndAt() != null) {
+            when.append(" ~ ").append(minutes.getMeetingEndAt().format(TIME_FORMAT));
+        }
+        return when.toString();
+    }
+
+    private String meetingAttendees(MeetingMinutes minutes) {
+        StringBuilder attendees = new StringBuilder();
+        for (MeetingMinutesAttendee attendee : minutes.getAttendees()) {
+            if (attendees.length() > 0) {
+                attendees.append(", ");
+            }
+            attendees.append(attendee.getAttendeeName());
+            if (attendee.getAttendeeType() == MeetingMinutesAttendee.AttendeeType.EXTERNAL) {
+                attendees.append("(외부)");
+            }
+            if (!attendee.isSigned()) {
+                attendees.append("(미서명)");
+            }
+        }
+        return attendees.toString();
     }
 
     private String buildFormSchema() {
@@ -239,25 +317,8 @@ public class MeetingMinutesApprovalBridgeService {
      * 매핑하고, 브리지가 직접 만든 양식(고정 4필드)을 위해 그 키들도 함께 담는다.
      */
     private String buildFormData(MeetingMinutes minutes, ApprovalTemplate template) {
-        StringBuilder when = new StringBuilder(minutes.getMeetingStartAt().format(DATE_FORMAT))
-                .append(" ").append(minutes.getMeetingStartAt().format(TIME_FORMAT));
-        if (minutes.getMeetingEndAt() != null) {
-            when.append(" ~ ").append(minutes.getMeetingEndAt().format(TIME_FORMAT));
-        }
-
-        StringBuilder attendees = new StringBuilder();
-        for (MeetingMinutesAttendee attendee : minutes.getAttendees()) {
-            if (attendees.length() > 0) {
-                attendees.append(", ");
-            }
-            attendees.append(attendee.getAttendeeName());
-            if (attendee.getAttendeeType() == MeetingMinutesAttendee.AttendeeType.EXTERNAL) {
-                attendees.append("(외부)");
-            }
-            if (!attendee.isSigned()) {
-                attendees.append("(미서명)");
-            }
-        }
+        StringBuilder when = new StringBuilder(meetingWhen(minutes));
+        StringBuilder attendees = new StringBuilder(meetingAttendees(minutes));
 
         String location = minutes.getLocation() != null ? minutes.getLocation() : "";
         String content = formatSections(minutes.getSectionsJson());

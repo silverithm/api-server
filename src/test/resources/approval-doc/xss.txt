@@ -1,0 +1,17 @@
+<p>정상 글</p><script>alert(1)</script><p>뒤</p>
+=====
+<p>이미지<img src=x onerror="alert(2)"></p>
+=====
+<p><a href="javascript:alert(3)">클릭</a></p>
+=====
+<p style="width:expression(alert(4));color:red">식</p>
+=====
+<svg onload=alert(5)><circle/></svg><iframe src="https://evil.example"></iframe>
+=====
+<table><tbody><tr><td style="background:url(javascript:alert(6))" onclick="alert(7)">칸</td></tr></tbody></table>
+=====
+<div onmouseover="alert(8)" style="color:#b91c1c;font-size:16pt;position:fixed;top:0">큰 글</div>
+=====
+<p>&lt;script&gt;alert(9)&lt;/script&gt;</p><math><mi xlink:href="javascript:alert(10)">x</mi></math>
+=====
+<td colspan="3;x" rowspan="2"><p style="background-color:#fef08a">표 속성</p></td>

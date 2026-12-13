@@ -128,6 +128,15 @@ public class ApprovalRequest {
     @Column(name = "current_step_order")
     private Integer currentStepOrder;
 
+    /** 문서형 임시저장 충돌 감지 번호 — 저장할 때마다 +1. 칸 조립식은 0 그대로 */
+    @Column(name = "doc_rev", nullable = false)
+    @Builder.Default
+    private Integer docRev = 0;
+
+    /** 문서형 검색용 글자(머리칸 th 제외). 칸 조립식은 null */
+    @Column(name = "doc_text", columnDefinition = "MEDIUMTEXT")
+    private String docText;
+
     @Column(name = "has_approval_line", nullable = false)
     @Builder.Default
     private Boolean hasApprovalLine = false;

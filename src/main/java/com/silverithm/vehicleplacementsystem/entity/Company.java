@@ -85,6 +85,18 @@ public class Company extends BaseEntity {
     @Column(name = "demo_expires_at")
     private LocalDateTime demoExpiresAt;
 
+    /** 문서형 전자결재(시험용) 켜기 — 운영자가 DB에서만 바꾼다. 앱·웹에는 켜는 API가 없다. */
+    @Column(name = "approval_doc_enabled", nullable = false, columnDefinition = "BOOLEAN DEFAULT FALSE")
+    private Boolean approvalDocEnabled = false;
+
+    /** 완료(승인·반려)·이관 결재 문서 삭제 잠금 */
+    @Column(name = "approval_delete_lock", nullable = false, columnDefinition = "BOOLEAN DEFAULT FALSE")
+    private Boolean approvalDeleteLock = false;
+
+    /** 완료일로부터 N년간 삭제 금지. null이면 제한 없음(지금과 같음) */
+    @Column(name = "approval_retention_years")
+    private Integer approvalRetentionYears;
+
     @OneToMany(mappedBy = "company", cascade = CascadeType.ALL)
     private List<AppUser> users;
 
@@ -112,6 +124,20 @@ public class Company extends BaseEntity {
     public void updateAddress(String addressName, Location companyAddress) {
         this.addressName = addressName;
         this.companyAddress = companyAddress;
+    }
+
+    /** 결재 보존 설정 — docEnabled는 여기서 바꿀 수 없다 */
+    public void updateApprovalRetention(boolean deleteLock, Integer retentionYears) {
+        this.approvalDeleteLock = deleteLock;
+        this.approvalRetentionYears = retentionYears;
+    }
+
+    public boolean isApprovalDocEnabled() {
+        return Boolean.TRUE.equals(approvalDocEnabled);
+    }
+
+    public boolean isApprovalDeleteLocked() {
+        return Boolean.TRUE.equals(approvalDeleteLock);
     }
 
     public void updateCompanyCode(String companyCode) {
