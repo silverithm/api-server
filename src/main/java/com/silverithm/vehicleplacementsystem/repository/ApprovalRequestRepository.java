@@ -162,6 +162,14 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
             + "WHERE s.id = :stepId AND s.reminderCount = :count")
     int claimReminder(@Param("stepId") Long stepId, @Param("count") int count, @Param("now") LocalDateTime now);
 
+    /** 공람 받은 사람이 처음 열었을 때 읽은 때를 남긴다 (이미 읽었으면 그대로) */
+    @Modifying
+    @Query("UPDATE ApprovalRequestViewer v SET v.readAt = :now WHERE v.approvalRequest.id = :requestId "
+            + "AND v.viewerType = :viewerType AND v.refId = :refId AND v.circulatedAt IS NOT NULL AND v.readAt IS NULL")
+    int markCirculationRead(@Param("requestId") Long requestId,
+                            @Param("viewerType") com.silverithm.vehicleplacementsystem.entity.ApprovalViewerType viewerType,
+                            @Param("refId") Long refId, @Param("now") LocalDateTime now);
+
     /** 재기안 사슬을 아래로 따라갈 때 — 이 문서를 원본으로 삼아 고쳐 올린 기안들 */
     List<ApprovalRequest> findByRevisedFromId(Long revisedFromId);
 

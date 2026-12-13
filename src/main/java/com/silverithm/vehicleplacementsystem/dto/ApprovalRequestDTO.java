@@ -69,6 +69,10 @@ public class ApprovalRequestDTO {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String docBlockedMessage;
 
+    /** 내가 공람으로 받은 문서면 보낸 사람 이름 — 아니면 키 자체가 없다 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String circulatedFromName;
+
     public static ApprovalRequestDTO from(ApprovalRequest request) {
         return ApprovalRequestDTO.builder()
                 .id(request.getId())

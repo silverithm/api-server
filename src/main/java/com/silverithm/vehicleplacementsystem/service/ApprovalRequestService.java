@@ -100,6 +100,35 @@ public class ApprovalRequestService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ApprovalAuditService auditService;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApprovalCirculationService circulationService;
+
+    /** 내가 공람으로 받은 문서면 보낸 사람 이름을 싣고, 처음 열었다면 읽음 표시 */
+    private void applyCirculation(ApprovalRequest request, ApprovalRequestDTO dto, UserDetails userDetails) {
+        if (circulationService == null || request.getViewers() == null || request.getViewers().isEmpty()) {
+            return;
+        }
+        try {
+            CallerIdentity c = accessService.resolveCaller(userDetails);
+            if (c == null) {
+                return;
+            }
+            var viewerType = c.type() == ApprovalStep.ApproverType.ADMIN
+                    ? ApprovalViewerType.ADMIN : ApprovalViewerType.MEMBER;
+            for (var v : request.getViewers()) {
+                if (v.getCirculatedAt() != null && v.getViewerType() == viewerType && c.refId().equals(v.getRefId())) {
+                    dto.setCirculatedFromName(v.getCirculatedByName());
+                    if (v.getReadAt() == null) {
+                        circulationService.markRead(request.getId(), c.type(), c.refId());
+                    }
+                    return;
+                }
+            }
+        } catch (Exception e) {
+            log.error("[ApprovalRequest] 공람 처리 실패: requestId={}, {}", request.getId(), e.getMessage());
+        }
+    }
+
     private void auditAction(UserDetails userDetails, Long requestId, String action) {
         if (auditService == null) {
             return;
@@ -226,6 +255,7 @@ public class ApprovalRequestService {
             dto.setDocBlockedMessage(ApprovalDocException.clientTooOld().getMessage());
         }
         auditAction(userDetails, id, "VIEW");
+        applyCirculation(request, dto, userDetails);
         return dto;
     }
 

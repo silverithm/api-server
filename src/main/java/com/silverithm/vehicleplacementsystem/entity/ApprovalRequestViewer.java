@@ -48,6 +48,16 @@ public class ApprovalRequestViewer {
     @Column(name = "viewer_name", nullable = false)
     private String viewerName;
 
+    /** 공람으로 보낸 때 / 보낸 사람 / 받은 사람이 처음 연 때 (V1.123.6). 공람이 아닌 행은 모두 null */
+    @Column(name = "circulated_at")
+    private LocalDateTime circulatedAt;
+
+    @Column(name = "circulated_by_name", length = 100)
+    private String circulatedByName;
+
+    @Column(name = "read_at")
+    private LocalDateTime readAt;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
