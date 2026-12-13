@@ -49,9 +49,10 @@ public class ApprovalSettingsService {
             Object v = body.get("retentionYears");
             if (v == null) {
                 years = null;
-            } else if (v instanceof Number n && n.doubleValue() == Math.floor(n.doubleValue())
-                    && n.intValue() >= 1 && n.intValue() <= MAX_RETENTION_YEARS) {
-                years = n.intValue();
+            } else if (v instanceof Number n && Double.isFinite(n.doubleValue())
+                    && n.doubleValue() == Math.floor(n.doubleValue())
+                    && n.doubleValue() >= 1 && n.doubleValue() <= MAX_RETENTION_YEARS) {
+                years = (int) n.doubleValue();
             } else {
                 throw new IllegalArgumentException("보존기간은 1~" + MAX_RETENTION_YEARS + "년 사이 숫자이거나 비워 두어야 해요");
             }

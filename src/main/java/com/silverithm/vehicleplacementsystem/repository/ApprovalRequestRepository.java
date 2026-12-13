@@ -6,6 +6,7 @@ import com.silverithm.vehicleplacementsystem.entity.ApprovalStep;
 import com.silverithm.vehicleplacementsystem.entity.ApprovalViewerType;
 import com.silverithm.vehicleplacementsystem.entity.Company;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -139,6 +140,14 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
     List<String> findExistingExternalDocNumbers(
             @Param("companyId") Long companyId,
             @Param("docNumbers") Collection<String> docNumbers);
+
+    /**
+     * 문서형 임시저장의 원자적 번호 올리기 — 읽은 번호(rev)와 DB 번호가 같을 때만 +1 한다.
+     * 두 요청이 같은 번호를 읽고 동시에 저장해도 하나만 성공하고 나머지는 0행(→ 409)이 된다.
+     */
+    @Modifying
+    @Query("UPDATE ApprovalRequest a SET a.docRev = a.docRev + 1 WHERE a.id = :id AND a.docRev = :rev")
+    int bumpDocRev(@Param("id") Long id, @Param("rev") int rev);
 
     /** 재기안 사슬을 아래로 따라갈 때 — 이 문서를 원본으로 삼아 고쳐 올린 기안들 */
     List<ApprovalRequest> findByRevisedFromId(Long revisedFromId);

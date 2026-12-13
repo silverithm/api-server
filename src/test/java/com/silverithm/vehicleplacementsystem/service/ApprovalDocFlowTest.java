@@ -728,4 +728,34 @@ class ApprovalDocFlowTest {
         assertThat(templateService.getActiveTemplates(company.getId(), false)).extracting(ApprovalTemplateDTO::getName)
                 .contains("물품 구매");
     }
+
+    @Test
+    @DisplayName("Gemini 리뷰 반영 — 꺼진 기관: 새 문서형 기안·활성 목록 차단, 종류 전환 금지, 동시 저장은 번호 게이트로 막힌다")
+    void 리뷰_반영_서비스() {
+        // 종류 전환 금지
+        assertThatThrownBy(() -> templateService.updateTemplate(docTemplate.getId(), 양식요청("form", "{\"fields\":[]}")))
+                .isInstanceOf(ApprovalDocException.class).extracting("code").isEqualTo("DOC_TYPE_LOCKED");
+        assertThatThrownBy(() -> templateService.updateTemplate(formTemplate.getId(), 양식요청("doc", "{\"docHtml\":\"<p>x</p>\"}")))
+                .isInstanceOf(ApprovalDocException.class).extracting("code").isEqualTo("DOC_TYPE_LOCKED");
+
+        // 동시 저장: 이미 올라간 번호를 낡은 번호로 올리려 하면 0행
+        Long id = 만든다(docTemplate, 본문("<p>1</p>"), true).getId();
+        assertThat(requestRepository.bumpDocRev(id, 0)).isEqualTo(1);
+        assertThat(requestRepository.bumpDocRev(id, 0)).isZero();
+
+        // 꺼진 기관
+        ReflectionTestUtils.setField(company, "approvalDocEnabled", false);
+        companyRepository.save(company);
+        flush();
+        assertThat(templateService.getActiveTemplates(company.getId(), true)).extracting(ApprovalTemplateDTO::getTemplateType)
+                .containsExactly("form");
+        assertThatThrownBy(() -> service.createApprovalRequest(company.getId(), "9", "이수나", 기안(docTemplate, 본문("<p>x</p>"), true)))
+                .isInstanceOf(ApprovalDocException.class).extracting("code").isEqualTo("DOC_DISABLED");
+        assertThatCode(() -> service.createApprovalRequest(company.getId(), "9", "이수나", 기안(formTemplate, "{}", true)))
+                .doesNotThrowAnyException();
+
+        // 보존기간 32비트 넘침 값은 거절
+        ApprovalSettingsService settings = new ApprovalSettingsService(companyRepository, accessService);
+        assertThatThrownBy(() -> settings.update(로그인, Map.of("retentionYears", 4294967297L))).isInstanceOf(IllegalArgumentException.class);
+    }
 }

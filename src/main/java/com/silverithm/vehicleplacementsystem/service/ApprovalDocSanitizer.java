@@ -31,6 +31,7 @@ public final class ApprovalDocSanitizer {
     public static final int MAX_CELLS = 600;
     public static final int MAX_ROWS = 200;
     public static final int MAX_COLS = 20;
+    public static final int MAX_NODES = 200_000;
     public static final int MAX_IMAGES = 12;
     public static final int MAX_IMAGE_BYTES = 800 * 1024;
     public static final int MAX_IMAGE_TOTAL_BYTES = 4 * 1024 * 1024;
@@ -46,7 +47,7 @@ public final class ApprovalDocSanitizer {
     private static final Set<String> DROP_WITH_CONTENT = Set.of(
             "script", "style", "iframe", "object", "embed", "svg", "math", "noscript", "template", "head", "title",
             "link", "meta", "base", "applet", "frame", "frameset", "audio", "video", "canvas", "input", "textarea",
-            "select", "option", "xmp", "plaintext", "noembed", "noframes");
+            "select", "option", "caption", "xmp", "plaintext", "noembed", "noframes");
 
     private static final Set<String> STYLE_PROPS = Set.of(
             "color", "background-color", "font-size", "text-align", "vertical-align", "height", "width", "min-width",
@@ -55,13 +56,13 @@ public final class ApprovalDocSanitizer {
 
     private static final String COLOR_RE =
             "(?:#[0-9a-fA-F]{3,8}|rgba?\\(\\s*\\d{1,3}(?:\\.\\d+)?%?\\s*(?:,\\s*\\d{1,3}(?:\\.\\d+)?%?\\s*){2}(?:,\\s*\\d?\\.?\\d+\\s*)?\\)|[a-zA-Z]{3,20})";
-    private static final String LEN_RE = "-?\\d{1,4}(?:\\.\\d{1,3})?(?:px|pt|em|rem|%)?";
+    private static final String LEN_RE = "\\d{1,4}(?:\\.\\d{1,3})?(?:px|pt|em|rem|%)?";
     private static final Pattern COLOR = Pattern.compile("^" + COLOR_RE + "$");
     private static final Pattern COLORS = Pattern.compile("^" + COLOR_RE + "(?:\\s+" + COLOR_RE + "){0,3}$");
     private static final Pattern LENGTH = Pattern.compile("^" + LEN_RE + "$");
     private static final Pattern LENGTHS = Pattern.compile("^" + LEN_RE + "(?:\\s+" + LEN_RE + "){0,3}$");
     private static final Pattern WIDTH = Pattern.compile("^(?:auto|" + LEN_RE + ")$");
-    private static final Pattern LINE_HEIGHT = Pattern.compile("^(?:normal|\\d{1,2}(?:\\.\\d{1,3})?(?:px|pt|em|rem|%)?)$");
+    private static final Pattern LINE_HEIGHT = Pattern.compile("^(?:normal|\\d{1,3}(?:\\.\\d{1,3})?(?:px|pt|em|rem|%)?)$");
     private static final Pattern FONT_WEIGHT = Pattern.compile("^(?:normal|bold|bolder|lighter|[1-9]00)$");
     private static final Pattern TEXT_ALIGN = Pattern.compile("^(?:left|right|center|justify|start|end)$");
     private static final Pattern V_ALIGN = Pattern.compile("^(?:top|middle|bottom|baseline)$");
@@ -84,6 +85,7 @@ public final class ApprovalDocSanitizer {
         long imageBytes;
         int textChars;
         int tableDepth;
+        int nodes;
     }
 
     /** 소독한 HTML을 돌려준다. null·빈 문자열은 빈 문자열. */
@@ -167,8 +169,12 @@ public final class ApprovalDocSanitizer {
             return;
         }
 
+        if (++ctx.nodes > MAX_NODES) {
+            throw ApprovalDocException.tooLarge("문서 구조가 너무 복잡해요");
+        }
         Element copy = new Element(Tag.valueOf(name), "");
         copyAttributes(el, copy, name);
+        ctx.textChars += copy.attr("data-value").length();
 
         if (name.equals("td") || name.equals("th")) {
             ctx.cells++;
@@ -188,7 +194,12 @@ public final class ApprovalDocSanitizer {
 
     /** 표 안의 표 — 풀어서 줄마다 글자만 남긴다 */
     private static void flattenInnerTable(Element table, Element to, Ctx ctx) {
-        for (Element tr : table.select("tr")) {
+        Element copy = table.clone();
+        copy.select(String.join(",", DROP_WITH_CONTENT)).remove();   // 소독 대상 태그의 글자가 새지 않게
+        for (Element tr : copy.select("tr")) {
+            if (tr.closest("table") != copy) {
+                continue;   // 더 안쪽 표의 줄은 바깥 칸 글자(cell.text())에 이미 한 번 들어 있다
+            }
             List<String> cells = new ArrayList<>();
             for (Element cell : tr.children()) {
                 String text = cell.text().trim();
@@ -201,6 +212,9 @@ public final class ApprovalDocSanitizer {
             }
             String line = String.join(" ", cells);
             ctx.textChars += line.length();
+            if (ctx.textChars > MAX_TEXT_CHARS) {
+                throw ApprovalDocException.tooLarge("글자가 너무 많아요 (" + MAX_TEXT_CHARS + "자까지)");
+            }
             Element p = new Element(Tag.valueOf("p"), "");
             p.appendChild(new TextNode(line));
             to.appendChild(p);
@@ -266,7 +280,14 @@ public final class ApprovalDocSanitizer {
     private static boolean magicMatches(String mime, byte[] b) {
         switch (mime) {
             case "png":
-                return b.length > 8 && (b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G';
+                if (b.length < 24 || (b[0] & 0xFF) != 0x89 || b[1] != 'P' || b[2] != 'N' || b[3] != 'G'
+                        || b[4] != 0x0D || b[5] != 0x0A || b[6] != 0x1A || b[7] != 0x0A
+                        || b[12] != 'I' || b[13] != 'H' || b[14] != 'D' || b[15] != 'R') {
+                    return false;
+                }
+                long w = ((b[16] & 0xFFL) << 24) | ((b[17] & 0xFF) << 16) | ((b[18] & 0xFF) << 8) | (b[19] & 0xFF);
+                long h = ((b[20] & 0xFFL) << 24) | ((b[21] & 0xFF) << 16) | ((b[22] & 0xFF) << 8) | (b[23] & 0xFF);
+                return w >= 1 && h >= 1 && w <= 10_000 && h <= 10_000;   // 작은 파일에 거대 해상도를 숨긴 그림 폭탄 차단
             case "jpeg":
                 return b.length > 4 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF;
             case "webp":
@@ -287,13 +308,13 @@ public final class ApprovalDocSanitizer {
             String value = attr.getValue();
             if (key.equals("style")) {
                 cleanStyle(from, to);
-            } else if (acceptAttribute(name, key, value, field)) {
+            } else if (acceptAttribute(name, key, value, field, from.attr("data-carev-field"))) {
                 to.attr(key, value);
             }
         }
     }
 
-    private static boolean acceptAttribute(String name, String key, String v, boolean field) {
+    private static boolean acceptAttribute(String name, String key, String v, boolean field, String type) {
         switch (name) {
             case "td", "th" -> {
                 return switch (key) {
@@ -338,7 +359,8 @@ public final class ApprovalDocSanitizer {
                     case "data-label" -> !v.isEmpty() && v.length() <= 40;
                     case "data-required" -> v.equals("true") || v.equals("false");
                     case "data-options" -> !v.isEmpty() && v.length() <= 500;
-                    case "data-value" -> !v.isEmpty() && v.length() <= 200;
+                    case "data-value" -> !v.isEmpty() && v.length() <= 200
+                            && (!"checkbox".equals(type) || v.equals("true") || v.equals("false"));
                     case "data-calc" -> v.startsWith("sum:") && GROUP.matcher(v.substring(4)).matches();
                     case "data-sum-group" -> GROUP.matcher(v).matches();
                     default -> false;
@@ -357,7 +379,7 @@ public final class ApprovalDocSanitizer {
         }
         // 규칙은 위험 문자열이 한 글자라도 있으면 그 속성을 통째로 버린다
         StringBuilder kept = new StringBuilder();
-        Map<String, Boolean> seen = new LinkedHashMap<>();
+        Map<String, String> seen = new LinkedHashMap<>();
         for (String decl : style.split(";")) {
             int i = decl.indexOf(':');
             if (i < 0) {
@@ -365,17 +387,17 @@ public final class ApprovalDocSanitizer {
             }
             String prop = decl.substring(0, i).trim().toLowerCase(Locale.ROOT);
             String value = decl.substring(i + 1).trim();
-            if (!STYLE_PROPS.contains(prop) || value.isEmpty() || seen.containsKey(prop)) {
+            if (!STYLE_PROPS.contains(prop) || value.isEmpty() || !styleValueOk(prop, value)) {
                 continue;
             }
-            if (!styleValueOk(prop, value)) {
-                continue;
-            }
-            seen.put(prop, true);
+            seen.remove(prop);   // 같은 속성이 거듭 나오면 브라우저처럼 마지막 유효 선언이 이긴다
+            seen.put(prop, value);
+        }
+        for (Map.Entry<String, String> e : seen.entrySet()) {
             if (kept.length() > 0) {
                 kept.append(' ');
             }
-            kept.append(prop).append(": ").append(value).append(';');
+            kept.append(e.getKey()).append(": ").append(e.getValue()).append(';');
         }
         if (kept.length() > 0) {
             to.attr("style", kept.toString());
@@ -480,7 +502,7 @@ public final class ApprovalDocSanitizer {
         for (Element span : doc.body().select("span[data-carev-field][data-required=true]")) {
             String value = span.attr("data-value").trim();
             boolean empty = value.isEmpty()
-                    || ("checkbox".equals(span.attr("data-carev-field")) && value.equals("false"));
+                    || ("checkbox".equals(span.attr("data-carev-field")) && !value.equals("true"));
             if (empty) {
                 String label = span.attr("data-label");
                 if (label.isBlank()) {
@@ -510,6 +532,9 @@ public final class ApprovalDocSanitizer {
         doc.outputSettings().prettyPrint(false);
         for (Map.Entry<String, String> entry : values.entrySet()) {
             String key = entry.getKey();
+            if (key == null || !KEY.matcher(key).matches()) {
+                continue;
+            }
             String value = entry.getValue() == null ? "" : entry.getValue();
             for (Element el : doc.body().select("[data-field-key=" + key + "]")) {
                 if (el.normalName().equals("p")) {

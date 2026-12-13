@@ -62,7 +62,8 @@ public class ApprovalTemplateService {
     public List<ApprovalTemplateDTO> getActiveTemplates(Long companyId, boolean docClient) {
         return templateRepository.findByCompanyIdAndIsActiveTrueOrderBySortOrderAscCreatedAtDesc(companyId)
                 .stream()
-                .filter(t -> docClient || !ApprovalDocSupport.isDocTemplate(t))
+                .filter(t -> !ApprovalDocSupport.isDocTemplate(t)
+                        || (docClient && t.getCompany() != null && t.getCompany().isApprovalDocEnabled()))
                 .map(ApprovalTemplateDTO::from)
                 .collect(Collectors.toList());
     }
@@ -125,6 +126,10 @@ public class ApprovalTemplateService {
                 .orElseThrow(() -> new RuntimeException("양식을 찾을 수 없습니다: " + id));
         resourceScopeGuard.requireSameCompany(template.getCompany());
         String effectiveType = request.getTemplateType() != null ? request.getTemplateType() : template.getTemplateType();
+        // 문서형 ↔ 칸 조립식 전환은 막는다 — 이미 쓰인 기안의 본문 모양이 통째로 어긋난다
+        if (ApprovalDocSupport.TYPE_DOC.equals(effectiveType) != ApprovalDocSupport.TYPE_DOC.equals(template.getTemplateType())) {
+            throw new ApprovalDocException(400, "DOC_TYPE_LOCKED", "문서형과 칸 조립식 사이로는 양식 종류를 바꿀 수 없어요");
+        }
         String formSchema = request.getFormSchema();
         if (ApprovalDocSupport.TYPE_DOC.equals(effectiveType)) {
             requireDocEnabled(template.getCompany());

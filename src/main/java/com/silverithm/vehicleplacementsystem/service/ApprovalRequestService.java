@@ -199,7 +199,11 @@ public class ApprovalRequestService {
         for (Object raw : ids) {
             // 일괄 반려는 JSON 숫자가 Integer로 올 수 있어 Number로 받는다
             Long id = raw instanceof Number n ? n.longValue() : null;
-            if (id != null && requestRepository.findById(id).map(ApprovalDocSupport::isDocRequest).orElse(false)) {
+            ApprovalRequest found = id == null ? null : requestRepository.findById(id).orElse(null);
+            if (found != null) {
+                resourceScopeGuard.requireSameCompany(found.getCompany());   // 남의 기관 문서 존재 여부를 흘리지 않는다
+            }
+            if (found != null && ApprovalDocSupport.isDocRequest(found)) {
                 throw ApprovalDocException.clientTooOld();
             }
         }
@@ -285,6 +289,9 @@ public class ApprovalRequestService {
         String formData = dto.getFormData();
         String docText = null;
         if (ApprovalDocSupport.isDocTemplate(template)) {
+            if (!company.isApprovalDocEnabled()) {
+                throw ApprovalDocException.disabled();   // 운영자가 문서형을 끈 기관은 새 문서형 기안을 시작할 수 없다
+            }
             ApprovalDocSupport.PreparedBody body = ApprovalDocSupport.prepareRequestBody(formData, !asDraft);
             formData = body.formData();
             docText = body.docText();
@@ -450,7 +457,14 @@ public class ApprovalRequestService {
         ApprovalDocSupport.PreparedBody body = ApprovalDocSupport.prepareRequestBody(formData, submit);
         request.setFormData(body.formData());
         request.setDocText(body.docText());
-        request.setDocRev((request.getDocRev() == null ? 0 : request.getDocRev()) + 1);
+        int rev = request.getDocRev() == null ? 0 : request.getDocRev();
+        if (requestRepository.bumpDocRev(request.getId(), rev) == 0) {
+            // 방금 사이에 다른 요청이 먼저 저장했다 (동시 저장 경쟁)
+            throw new ApprovalDocException(409, "DOC_CONFLICT", "다른 곳에서 먼저 고쳤어요")
+                    .with("serverRev", rev + 1)
+                    .with("updatedAt", request.getUpdatedAt() == null ? null : request.getUpdatedAt().toString());
+        }
+        request.setDocRev(rev + 1);
     }
 
     private ApprovalRequest requireOwnDraft(Long id, UserDetails userDetails) {

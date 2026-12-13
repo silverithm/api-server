@@ -33,7 +33,8 @@ class ApprovalDocSanitizerTest {
     private static byte[] pngBytes(int size) {
         byte[] b = new byte[size];
         new Random(7).nextBytes(b);
-        byte[] magic = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+        byte[] magic = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R',
+                0, 0, 0, 10, 0, 0, 0, 10};
         System.arraycopy(magic, 0, b, 0, magic.length);
         return b;
     }
@@ -290,5 +291,31 @@ class ApprovalDocSanitizerTest {
         assertThat(doc.select("span[data-key=meeting_place]").attr("data-value")).isEqualTo("2층 회의실");
         assertThat(doc.text()).contains("그대로");
         assertThat(ApprovalDocSanitizer.hasFieldKey("<p>a</p>")).isFalse();
+    }
+
+    @Test
+    @DisplayName("Gemini 리뷰 반영 — 음수 길이·큰 PNG 해상도·caption·마지막 선언·체크박스 값·line-height 백분율")
+    void 리뷰_반영() {
+        assertThat(clean("<p style=\"text-indent:-9999px;font-size:-5px\">a</p>")).isEqualTo("<p>a</p>");
+        assertThat(clean("<p style=\"line-height:120%\">a</p>")).isEqualTo("<p style=\"line-height: 120%;\">a</p>");
+        assertThat(clean("<p style=\"color:black;color:red\">a</p>")).isEqualTo("<p style=\"color: red;\">a</p>");
+        assertThat(clean("<table><caption>설명</caption><tbody><tr><td>a</td></tr></tbody></table>"))
+                .isEqualTo("<table><tbody><tr><td>a</td></tr></tbody></table>");
+
+        byte[] bomb = pngBytes(2000);
+        bomb[18] = 0x27; bomb[19] = 0x11;   // 가로 10001
+        assertThat(clean("<p>" + imgTag(bomb) + "</p>")).isEqualTo("<p></p>");
+
+        String box = "<p><span data-carev-field=\"checkbox\" data-key=\"c\" data-required=\"true\" data-value=\"%s\"></span></p>";
+        assertThat(clean(String.format(box, "FALSE"))).doesNotContain("data-value");
+        assertThat(ApprovalDocSanitizer.firstEmptyRequiredLabel(clean(String.format(box, "false")))).isPresent();
+        assertThat(ApprovalDocSanitizer.firstEmptyRequiredLabel(clean(String.format(box, "true")))).isEmpty();
+
+        // 안쪽 표는 깊어도 글자가 한 번씩만 남는다
+        String nested = "<table><tbody><tr><td><table><tbody><tr><td>가<table><tbody><tr><td>나</td></tr></tbody></table></td></tr></tbody></table></td></tr></tbody></table>";
+        String out = clean(nested);
+        assertThat(org.jsoup.Jsoup.parseBodyFragment(out).text()).isEqualTo("가 나");
+        assertThat(clean("<table><tbody><tr><td><table><tbody><tr><td>보임<textarea>새는 글</textarea></td></tr></tbody></table></td></tr></tbody></table>"))
+                .doesNotContain("새는 글");
     }
 }

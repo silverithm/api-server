@@ -190,7 +190,8 @@ class ApprovalDocControllerTest {
         for (int i = 0; i < images; i++) {
             byte[] b = new byte[bytesEach];
             new Random(i).nextBytes(b);
-            byte[] magic = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+            byte[] magic = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R',
+                    0, 0, 0, 10, 0, 0, 0, 10};
             System.arraycopy(magic, 0, b, 0, magic.length);
             html.append("<p><img src=\"data:image/png;base64,").append(Base64.getEncoder().encodeToString(b)).append("\"></p>");
         }

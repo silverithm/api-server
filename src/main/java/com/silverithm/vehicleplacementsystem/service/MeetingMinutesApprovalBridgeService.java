@@ -236,6 +236,10 @@ public class MeetingMinutesApprovalBridgeService {
             if (!ApprovalDocSupport.isDocTemplate(template)) {
                 continue;
             }
+            // 이름이 '회의록'이 아닌 양식은 사용 중(활성)인 것만 대신 쓴다 — 접어 둔 옛 양식으로 새지 않게
+            if (!TEMPLATE_NAME.equals(template.getName()) && !Boolean.TRUE.equals(template.getIsActive())) {
+                continue;
+            }
             String html = ApprovalDocSupport.readTemplateHtml(template.getFormSchema());
             if (html == null || !ApprovalDocSanitizer.hasFieldKey(html)) {
                 continue;
