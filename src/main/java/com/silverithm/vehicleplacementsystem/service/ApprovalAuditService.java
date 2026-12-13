@@ -1,0 +1,188 @@
+package com.silverithm.vehicleplacementsystem.service;
+
+import com.silverithm.vehicleplacementsystem.entity.ApprovalAuditLog;
+import com.silverithm.vehicleplacementsystem.entity.ApprovalRequest;
+import com.silverithm.vehicleplacementsystem.entity.ApprovalStep;
+import com.silverithm.vehicleplacementsystem.entity.Company;
+import com.silverithm.vehicleplacementsystem.repository.ApprovalAuditLogRepository;
+import com.silverithm.vehicleplacementsystem.repository.ApprovalRequestRepository;
+import com.silverithm.vehicleplacementsystem.repository.CompanyRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 결재 감사 로그. 켠 회사(company.approval_audit_enabled)만 기록하고, 꺼져 있으면 쓰기 0건이다.
+ * 기록은 본 작업과 별도 트랜잭션이라 실패해도 본 작업을 깨지 않는다(실패는 log.error).
+ */
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class ApprovalAuditService {
+
+    public static final Set<String> ACTIONS = Set.of(
+            "VIEW", "CREATE", "EDIT", "SUBMIT", "APPROVE", "REJECT", "FORCE", "PRINT", "DOWNLOAD", "DELETE");
+    private static final Set<String> CLIENT_ACTIONS = Set.of("PRINT", "DOWNLOAD");
+    static final Duration VIEW_DEDUPE = Duration.ofMinutes(5);
+    static final int MAX_EXPORT_ROWS = 50_000;
+
+    private final ApprovalAuditLogRepository repository;
+    private final CompanyRepository companyRepository;
+    private final ApprovalRequestRepository requestRepository;
+    private final ApprovalAccessService accessService;
+
+    /** 본 작업이 끝난 뒤 부르면 된다. 꺼진 회사·기록 실패는 조용히 넘어간다 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void record(Long companyId, Long requestId, ApprovalStep.ApproverType actorType, Long actorRefId,
+                       String actorName, String action, String detail) {
+        try {
+            Company company = companyRepository.findById(companyId).orElse(null);
+            if (company == null || !company.isApprovalAuditEnabled()) {
+                return;
+            }
+            if ("VIEW".equals(action) && actorRefId != null && repository
+                    .existsByCompanyIdAndRequestIdAndActorTypeAndActorRefIdAndActionAndCreatedAtAfter(
+                            companyId, requestId, actorType.name(), actorRefId, action,
+                            LocalDateTime.now().minus(VIEW_DEDUPE))) {
+                return;
+            }
+            repository.save(ApprovalAuditLog.builder()
+                    .companyId(companyId).requestId(requestId)
+                    .actorType(actorType.name()).actorRefId(actorRefId)
+                    .actorName(actorName == null || actorName.isBlank() ? "(알 수 없음)" : truncate(actorName, 100))
+                    .action(action).detail(detail == null ? null : truncate(detail, 2000))
+                    .ip(currentIp())
+                    .build());
+        } catch (Exception e) {
+            log.error("[ApprovalAudit] 기록 실패: action={}, requestId={}, {}", action, requestId, e.getMessage());
+        }
+    }
+
+    /** "admin_3" 이면 관리자 3, 아니면 직원 id (기안자 식별자 형식) */
+    public void recordByLegacyId(Long companyId, Long requestId, String legacyId, String name, String action) {
+        ApprovalStep.ApproverType type = ApprovalStep.ApproverType.MEMBER;
+        Long ref = null;
+        try {
+            if (legacyId != null && legacyId.startsWith("admin_")) {
+                type = ApprovalStep.ApproverType.ADMIN;
+                ref = Long.valueOf(legacyId.substring("admin_".length()));
+            } else if (legacyId != null) {
+                ref = Long.valueOf(legacyId.trim());
+            }
+        } catch (NumberFormatException ignored) {
+            // 식별자를 못 읽어도 이름은 남긴다
+        }
+        record(companyId, requestId, type, ref, name, action, null);
+    }
+
+    /** 클라이언트가 알리는 출력·내려받기 — 상세를 볼 수 있는 사람만 */
+    @Transactional(readOnly = true)
+    public void recordClientAction(UserDetails userDetails, Long requestId, String action, String note) {
+        String act = action == null ? "" : action.trim().toUpperCase();
+        if (!CLIENT_ACTIONS.contains(act)) {
+            throw new IllegalArgumentException("기록할 수 없는 동작이에요: " + action);
+        }
+        ApprovalAccessService.CallerIdentity caller = accessService.resolveCaller(userDetails);
+        ApprovalRequest request = requestRepository.findById(requestId)
+                .orElseThrow(() -> new RuntimeException("결재 요청을 찾을 수 없습니다: " + requestId));
+        accessService.requireCanView(caller, request);
+        recordSelf().record(caller.companyId(), requestId, caller.type(), caller.refId(), caller.name(), act,
+                note == null || note.isBlank() ? null : note);
+    }
+
+    // 같은 빈 안에서 REQUIRES_NEW 가 먹도록 자기 자신을 거쳐 부른다
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private ApprovalAuditService self;
+
+    private ApprovalAuditService recordSelf() {
+        return self != null ? self : this;
+    }
+
+    @Transactional(readOnly = true)
+    public Page<ApprovalAuditLog> search(UserDetails userDetails, Long requestId, Long actorId, String action,
+                                         LocalDateTime from, LocalDateTime to, int page, int size) {
+        Long companyId = requireAdmin(userDetails);
+        return repository.search(companyId, requestId, actorId, blankToNull(action),
+                from == null ? LocalDateTime.of(2000, 1, 1, 0, 0) : from,
+                to == null ? LocalDateTime.now().plusDays(1) : to,
+                PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 200)));
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] exportCsv(UserDetails userDetails, Long requestId, Long actorId, String action,
+                            LocalDateTime from, LocalDateTime to) {
+        Long companyId = requireAdmin(userDetails);
+        List<ApprovalAuditLog> rows = repository.search(companyId, requestId, actorId, blankToNull(action),
+                from == null ? LocalDateTime.of(2000, 1, 1, 0, 0) : from,
+                to == null ? LocalDateTime.now().plusDays(1) : to,
+                PageRequest.of(0, MAX_EXPORT_ROWS)).getContent();
+        StringBuilder sb = new StringBuilder("\uFEFF시각,동작,사람,문서번호,상세,IP\r\n");
+        for (ApprovalAuditLog l : rows) {
+            sb.append(csv(String.valueOf(l.getCreatedAt()))).append(',')
+                    .append(csv(l.getAction())).append(',')
+                    .append(csv(l.getActorName())).append(',')
+                    .append(l.getRequestId() == null ? "" : l.getRequestId()).append(',')
+                    .append(csv(l.getDetail())).append(',')
+                    .append(csv(l.getIp())).append("\r\n");
+        }
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private Long requireAdmin(UserDetails userDetails) {
+        ApprovalAccessService.CallerIdentity caller = accessService.resolveCaller(userDetails);
+        if (caller == null || !accessService.isCompanyAdmin(caller, caller.companyId())) {
+            throw new SecurityException("열람·처리 기록은 기관 관리자만 볼 수 있어요");
+        }
+        return caller.companyId();
+    }
+
+    /** 엑셀이 수식으로 읽지 않게 = + - @ 로 시작하면 앞에 작은따옴표를 붙이고, 쉼표·따옴표·줄바꿈은 감싼다 */
+    static String csv(String v) {
+        if (v == null) {
+            return "";
+        }
+        String s = v;
+        if (!s.isEmpty() && "=+-@\t\r".indexOf(s.charAt(0)) >= 0) {
+            s = "'" + s;
+        }
+        if (s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")) {
+            s = "\"" + s.replace("\"", "\"\"") + "\"";
+        }
+        return s;
+    }
+
+    private static String currentIp() {
+        try {
+            if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+                String xff = attrs.getRequest().getHeader("X-Forwarded-For");
+                String ip = xff != null && !xff.isBlank() ? xff.split(",")[0].trim() : attrs.getRequest().getRemoteAddr();
+                return ip == null ? null : truncate(ip, 45);
+            }
+        } catch (Exception ignored) {
+            // 요청 밖(스케줄러 등)이면 IP 없음
+        }
+        return null;
+    }
+
+    private static String truncate(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max);
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim().toUpperCase();
+    }
+}

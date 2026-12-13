@@ -59,6 +59,28 @@ public class ApprovalSettingsService {
         }
 
         company.updateApprovalRetention(lock, years);
+
+        boolean audit = company.isApprovalAuditEnabled();
+        if (body.containsKey("auditEnabled")) {
+            Object v = body.get("auditEnabled");
+            if (!(v instanceof Boolean)) {
+                throw new IllegalArgumentException("auditEnabled는 true 또는 false여야 해요");
+            }
+            audit = (Boolean) v;
+        }
+        Integer remind = company.getApprovalRemindHours();
+        if (body.containsKey("remindHours")) {
+            Object v = body.get("remindHours");
+            if (v == null) {
+                remind = null;
+            } else if (v instanceof Number n && Double.isFinite(n.doubleValue())
+                    && n.doubleValue() == Math.floor(n.doubleValue()) && n.doubleValue() >= 1 && n.doubleValue() <= 168) {
+                remind = (int) n.doubleValue();
+            } else {
+                throw new IllegalArgumentException("미결재 알림 시간은 1~168시간 사이 숫자이거나 비워 두어야 해요");
+            }
+        }
+        company.updateApprovalFlowSettings(audit, remind);
         companyRepository.save(company);
         log.info("[ApprovalSettings] 보존 설정 변경: companyId={}, deleteLock={}, retentionYears={}",
                 company.getId(), lock, years);
@@ -82,6 +104,8 @@ public class ApprovalSettingsService {
         map.put("docEnabled", company.isApprovalDocEnabled());
         map.put("deleteLock", company.isApprovalDeleteLocked());
         map.put("retentionYears", company.getApprovalRetentionYears());
+        map.put("auditEnabled", company.isApprovalAuditEnabled());
+        map.put("remindHours", company.getApprovalRemindHours());
         return map;
     }
 }

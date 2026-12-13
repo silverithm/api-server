@@ -96,6 +96,23 @@ public class ApprovalRequestService {
     private com.silverithm.vehicleplacementsystem.repository.ApprovalDelegationRepository delegationRepository;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ApprovalFlowNotifier flowNotifier;
+    /** 감사 로그 — 켠 회사만 기록(꺼져 있으면 아무것도 쓰지 않는다) */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApprovalAuditService auditService;
+
+    private void auditAction(UserDetails userDetails, Long requestId, String action) {
+        if (auditService == null) {
+            return;
+        }
+        try {
+            CallerIdentity c = accessService.resolveCaller(userDetails);
+            if (c != null) {
+                auditService.record(c.companyId(), requestId, c.type(), c.refId(), c.name(), action, null);
+            }
+        } catch (Exception e) {
+            log.error("[ApprovalRequest] 감사 기록 실패: action={}, requestId={}, {}", action, requestId, e.getMessage());
+        }
+    }
 
     /** 대분류가 비어 있는(미분류) 문서만 보고 싶을 때 쓰는 값 */
     public static final String UNCATEGORIZED_FILTER = "__NONE__";
@@ -208,6 +225,7 @@ public class ApprovalRequestService {
             dto.setFormData("{\"__blocked\":true}");
             dto.setDocBlockedMessage(ApprovalDocException.clientTooOld().getMessage());
         }
+        auditAction(userDetails, id, "VIEW");
         return dto;
     }
 
@@ -297,6 +315,20 @@ public class ApprovalRequestService {
             String requesterName,
             CreateApprovalRequestDTO dto
     ) {
+        ApprovalRequestDTO created = createApprovalRequestCore(companyId, requesterId, requesterName, dto);
+        if (auditService != null) {
+            auditService.recordByLegacyId(companyId, created.getId(), requesterId, requesterName,
+                    dto.isDraft() ? "CREATE" : "SUBMIT");
+        }
+        return created;
+    }
+
+    private ApprovalRequestDTO createApprovalRequestCore(
+            Long companyId,
+            String requesterId,
+            String requesterName,
+            CreateApprovalRequestDTO dto
+    ) {
         Company company = companyRepository.findById(companyId)
                 .orElseThrow(() -> new RuntimeException("회사를 찾을 수 없습니다: " + companyId));
 
@@ -375,6 +407,12 @@ public class ApprovalRequestService {
      * 부분 수정으로 두면 화면과 서버의 결재선이 어긋난다.
      */
     public ApprovalRequestDTO updateDraft(Long id, UserDetails userDetails, CreateApprovalRequestDTO dto) {
+        ApprovalRequestDTO result = updateDraftCore(id, userDetails, dto);
+        auditAction(userDetails, id, "EDIT");
+        return result;
+    }
+
+    private ApprovalRequestDTO updateDraftCore(Long id, UserDetails userDetails, CreateApprovalRequestDTO dto) {
         ApprovalRequest request = requireOwnDraft(id, userDetails);
 
         // 문서형은 어떤 필드도 건드리기 전에 번호 게이트부터 — 먼저 고쳐 두면 JPQL UPDATE 직전 자동 flush가
@@ -407,6 +445,12 @@ public class ApprovalRequestService {
      * 이 시점에야 결재선이 검증되고 알림이 나간다 — 임시저장 때는 결재선이 비어 있어도 됐다.
      */
     public ApprovalRequestDTO submitDraft(Long id, UserDetails userDetails, CreateApprovalRequestDTO dto) {
+        ApprovalRequestDTO result = submitDraftCore(id, userDetails, dto);
+        auditAction(userDetails, id, "SUBMIT");
+        return result;
+    }
+
+    private ApprovalRequestDTO submitDraftCore(Long id, UserDetails userDetails, CreateApprovalRequestDTO dto) {
         ApprovalRequest request = requireOwnDraft(id, userDetails);
 
         boolean isDoc = ApprovalDocSupport.isDocRequest(request);
@@ -741,6 +785,15 @@ public class ApprovalRequestService {
     public ApprovalRequestDTO approveRequest(Long id, String processedBy, String processedByName,
                                              UserDetails userDetails, String signatureBase64, boolean force,
                                              String comment) {
+        ApprovalRequestDTO result = approveRequestCore(id, processedBy, processedByName, userDetails,
+                signatureBase64, force, comment);
+        auditAction(userDetails, id, force ? "FORCE" : "APPROVE");
+        return result;
+    }
+
+    private ApprovalRequestDTO approveRequestCore(Long id, String processedBy, String processedByName,
+                                                  UserDetails userDetails, String signatureBase64, boolean force,
+                                                  String comment) {
         String approverComment = normalizeApproverComment(comment);
         ApprovalRequest request = requestRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("결재 요청을 찾을 수 없습니다: " + id));
@@ -917,6 +970,13 @@ public class ApprovalRequestService {
     // force=true: 관리자 직권 반려 — 현재 결재 차례와 무관하게 반려
     public ApprovalRequestDTO rejectRequest(Long id, String processedBy, String processedByName, String reason,
                                             UserDetails userDetails, boolean force) {
+        ApprovalRequestDTO result = rejectRequestCore(id, processedBy, processedByName, reason, userDetails, force);
+        auditAction(userDetails, id, force ? "FORCE" : "REJECT");
+        return result;
+    }
+
+    private ApprovalRequestDTO rejectRequestCore(Long id, String processedBy, String processedByName, String reason,
+                                                 UserDetails userDetails, boolean force) {
         ApprovalRequest request = requestRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("결재 요청을 찾을 수 없습니다: " + id));
         resourceScopeGuard.requireSameCompany(request.getCompany());
@@ -1023,6 +1083,7 @@ public class ApprovalRequestService {
         requestRepository.deleteById(id);
         log.info("[ApprovalRequest] 결재 요청 삭제: id={}, status={}, by={}",
                 id, request.getStatus(), caller != null ? caller.legacyId() : "unknown");
+        auditAction(userDetails, id, "DELETE");
     }
 
     /**

@@ -97,6 +97,14 @@ public class Company extends BaseEntity {
     @Column(name = "approval_retention_years")
     private Integer approvalRetentionYears;
 
+    /** 결재 열람·처리 감사 로그 기록 켜기 (V1.123.3). 기본 끔 */
+    @Column(name = "approval_audit_enabled", nullable = false, columnDefinition = "BOOLEAN DEFAULT FALSE")
+    private Boolean approvalAuditEnabled = false;
+
+    /** 미결재 N시간 넘으면 결재자 알림. null이면 끔 */
+    @Column(name = "approval_remind_hours")
+    private Integer approvalRemindHours;
+
     @OneToMany(mappedBy = "company", cascade = CascadeType.ALL)
     private List<AppUser> users;
 
@@ -130,6 +138,16 @@ public class Company extends BaseEntity {
     public void updateApprovalRetention(boolean deleteLock, Integer retentionYears) {
         this.approvalDeleteLock = deleteLock;
         this.approvalRetentionYears = retentionYears;
+    }
+
+    /** 결재 흐름 설정 — 감사 로그·미결재 알림 */
+    public void updateApprovalFlowSettings(boolean auditEnabled, Integer remindHours) {
+        this.approvalAuditEnabled = auditEnabled;
+        this.approvalRemindHours = remindHours;
+    }
+
+    public boolean isApprovalAuditEnabled() {
+        return Boolean.TRUE.equals(approvalAuditEnabled);
     }
 
     public boolean isApprovalDocEnabled() {
