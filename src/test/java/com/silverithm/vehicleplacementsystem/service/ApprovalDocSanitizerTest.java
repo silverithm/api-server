@@ -318,4 +318,41 @@ class ApprovalDocSanitizerTest {
         assertThat(clean("<table><tbody><tr><td><table><tbody><tr><td>보임<textarea>새는 글</textarea></td></tr></tbody></table></td></tr></tbody></table>"))
                 .doesNotContain("새는 글");
     }
+
+    private static String dataUri(String mime, byte[] b) {
+        return "<p><img src=\"data:image/" + mime + ";base64," + Base64.getEncoder().encodeToString(b) + "\"></p>";
+    }
+
+    @Test
+    @DisplayName("JPEG·WebP도 해상도를 읽어 정상은 통과, 거대 해상도·읽을 수 없는 헤더는 그림을 뺀다")
+    void jpeg_webp_해상도() {
+        java.util.function.BiFunction<Integer, Integer, byte[]> jpeg = (w, h) -> new byte[]{
+                (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xC0, 0, 17, 8, (byte) (h >> 8), (byte) (int) h,
+                (byte) (w >> 8), (byte) (int) w, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0, 0};
+        assertThat(clean(dataUri("jpeg", jpeg.apply(800, 600)))).contains("<img");
+        assertThat(clean(dataUri("jpeg", jpeg.apply(20000, 100)))).isEqualTo("<p></p>");
+        assertThat(clean(dataUri("jpeg", new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0, 2, 0, 0, 0, 0, 0}))).isEqualTo("<p></p>");
+
+        java.util.function.BiFunction<Integer, Integer, byte[]> webpX = (w, h) -> {
+            byte[] b = new byte[40];
+            System.arraycopy("RIFF".getBytes(), 0, b, 0, 4);
+            System.arraycopy("WEBPVP8X".getBytes(), 0, b, 8, 8);
+            b[24] = (byte) ((w - 1) & 0xFF); b[25] = (byte) (((w - 1) >> 8) & 0xFF); b[26] = (byte) (((w - 1) >> 16) & 0xFF);
+            b[27] = (byte) ((h - 1) & 0xFF); b[28] = (byte) (((h - 1) >> 8) & 0xFF); b[29] = (byte) (((h - 1) >> 16) & 0xFF);
+            return b;
+        };
+        assertThat(clean(dataUri("webp", webpX.apply(640, 480)))).contains("<img");
+        assertThat(clean(dataUri("webp", webpX.apply(16000, 16000)))).isEqualTo("<p></p>");
+        // 10000x10000 PNG는 픽셀 총량(2천5백만) 초과
+        byte[] big = pngBytes(2000);
+        big[18] = 0x27; big[19] = 0x10; big[22] = 0x27; big[23] = 0x10;
+        assertThat(clean("<p>" + imgTag(big) + "</p>")).isEqualTo("<p></p>");
+    }
+
+    @Test
+    @DisplayName("채울 칸 값만으로 글자 한도를 넘기면 DOC_TOO_LARGE")
+    void 채울칸_값_글자한도() {
+        String span = "<span data-carev-field=\"text\" data-value=\"" + "가".repeat(200) + "\"></span>";
+        assertThatThrownBy(() -> clean("<p>" + span.repeat(1001) + "</p>")).isInstanceOf(ApprovalDocException.class);
+    }
 }

@@ -175,6 +175,9 @@ public final class ApprovalDocSanitizer {
         Element copy = new Element(Tag.valueOf(name), "");
         copyAttributes(el, copy, name);
         ctx.textChars += copy.attr("data-value").length();
+        if (ctx.textChars > MAX_TEXT_CHARS) {
+            throw ApprovalDocException.tooLarge("글자가 너무 많아요 (" + MAX_TEXT_CHARS + "자까지)");
+        }
 
         if (name.equals("td") || name.equals("th")) {
             ctx.cells++;
@@ -194,6 +197,9 @@ public final class ApprovalDocSanitizer {
 
     /** 표 안의 표 — 풀어서 줄마다 글자만 남긴다 */
     private static void flattenInnerTable(Element table, Element to, Ctx ctx) {
+        if (ctx.nodes + table.getAllElements().size() > MAX_NODES) {
+            throw ApprovalDocException.tooLarge("문서 구조가 너무 복잡해요");
+        }
         Element copy = table.clone();
         copy.select(String.join(",", DROP_WITH_CONTENT)).remove();   // 소독 대상 태그의 글자가 새지 않게
         for (Element tr : copy.select("tr")) {
@@ -215,6 +221,7 @@ public final class ApprovalDocSanitizer {
             if (ctx.textChars > MAX_TEXT_CHARS) {
                 throw ApprovalDocException.tooLarge("글자가 너무 많아요 (" + MAX_TEXT_CHARS + "자까지)");
             }
+            ctx.nodes++;
             Element p = new Element(Tag.valueOf("p"), "");
             p.appendChild(new TextNode(line));
             to.appendChild(p);
@@ -277,25 +284,93 @@ public final class ApprovalDocSanitizer {
         to.appendChild(img);
     }
 
+    private static final long MAX_IMAGE_PIXELS = 25_000_000L;
+
     private static boolean magicMatches(String mime, byte[] b) {
+        long[] dim;
         switch (mime) {
-            case "png":
+            case "png" -> {
                 if (b.length < 24 || (b[0] & 0xFF) != 0x89 || b[1] != 'P' || b[2] != 'N' || b[3] != 'G'
                         || b[4] != 0x0D || b[5] != 0x0A || b[6] != 0x1A || b[7] != 0x0A
                         || b[12] != 'I' || b[13] != 'H' || b[14] != 'D' || b[15] != 'R') {
                     return false;
                 }
-                long w = ((b[16] & 0xFFL) << 24) | ((b[17] & 0xFF) << 16) | ((b[18] & 0xFF) << 8) | (b[19] & 0xFF);
-                long h = ((b[20] & 0xFFL) << 24) | ((b[21] & 0xFF) << 16) | ((b[22] & 0xFF) << 8) | (b[23] & 0xFF);
-                return w >= 1 && h >= 1 && w <= 10_000 && h <= 10_000;   // 작은 파일에 거대 해상도를 숨긴 그림 폭탄 차단
-            case "jpeg":
-                return b.length > 4 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF;
-            case "webp":
-                return b.length > 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F'
-                        && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P';
-            default:
+                dim = new long[]{be32(b, 16), be32(b, 20)};
+            }
+            case "jpeg" -> {
+                if (b.length < 4 || (b[0] & 0xFF) != 0xFF || (b[1] & 0xFF) != 0xD8 || (b[2] & 0xFF) != 0xFF) {
+                    return false;
+                }
+                dim = jpegSize(b);
+            }
+            case "webp" -> {
+                if (b.length < 30 || b[0] != 'R' || b[1] != 'I' || b[2] != 'F' || b[3] != 'F'
+                        || b[8] != 'W' || b[9] != 'E' || b[10] != 'B' || b[11] != 'P') {
+                    return false;
+                }
+                dim = webpSize(b);
+            }
+            default -> {
                 return false;
+            }
         }
+        // 작은 파일에 거대 해상도를 숨긴 그림 폭탄 차단 — 해상도를 못 읽는 그림도 받지 않는다
+        return dim != null && dim[0] >= 1 && dim[1] >= 1 && dim[0] <= 10_000 && dim[1] <= 10_000
+                && dim[0] * dim[1] <= MAX_IMAGE_PIXELS;
+    }
+
+    private static long be32(byte[] b, int o) {
+        return ((b[o] & 0xFFL) << 24) | ((b[o + 1] & 0xFF) << 16) | ((b[o + 2] & 0xFF) << 8) | (b[o + 3] & 0xFF);
+    }
+
+    /** JPEG SOF 마커에서 {가로, 세로} */
+    private static long[] jpegSize(byte[] b) {
+        int i = 2;
+        while (i + 9 < b.length) {
+            if ((b[i] & 0xFF) != 0xFF) {
+                return null;
+            }
+            int marker = b[i + 1] & 0xFF;
+            if (marker == 0xFF) {
+                i++;
+                continue;
+            }
+            if (marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+                i += 2;
+                continue;
+            }
+            int len = ((b[i + 2] & 0xFF) << 8) | (b[i + 3] & 0xFF);
+            boolean sof = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
+            if (sof) {
+                long h = ((b[i + 5] & 0xFF) << 8) | (b[i + 6] & 0xFF);
+                long w = ((b[i + 7] & 0xFF) << 8) | (b[i + 8] & 0xFF);
+                return new long[]{w, h};
+            }
+            if (len < 2) {
+                return null;
+            }
+            i += 2 + len;
+        }
+        return null;
+    }
+
+    /** WebP VP8 / VP8L / VP8X 헤더에서 {가로, 세로} */
+    private static long[] webpSize(byte[] b) {
+        if (b[12] == 'V' && b[13] == 'P' && b[14] == '8' && b[15] == 'X') {
+            long w = 1 + ((b[24] & 0xFF) | ((b[25] & 0xFF) << 8) | ((b[26] & 0xFF) << 16));
+            long h = 1 + ((b[27] & 0xFF) | ((b[28] & 0xFF) << 8) | ((b[29] & 0xFF) << 16));
+            return new long[]{w, h};
+        }
+        if (b[12] == 'V' && b[13] == 'P' && b[14] == '8' && b[15] == 'L' && (b[20] & 0xFF) == 0x2F) {
+            long bits = (b[21] & 0xFFL) | ((b[22] & 0xFFL) << 8) | ((b[23] & 0xFFL) << 16) | ((b[24] & 0xFFL) << 24);
+            return new long[]{(bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1};
+        }
+        if (b[12] == 'V' && b[13] == 'P' && b[14] == '8' && b[15] == ' ') {
+            long w = ((b[26] & 0xFF) | ((b[27] & 0xFF) << 8)) & 0x3FFF;
+            long h = ((b[28] & 0xFF) | ((b[29] & 0xFF) << 8)) & 0x3FFF;
+            return new long[]{w, h};
+        }
+        return null;
     }
 
     // ───────────────────────── 속성 ─────────────────────────

@@ -348,9 +348,14 @@ public class ApprovalRequestService {
     public ApprovalRequestDTO updateDraft(Long id, UserDetails userDetails, CreateApprovalRequestDTO dto) {
         ApprovalRequest request = requireOwnDraft(id, userDetails);
 
+        // 문서형은 어떤 필드도 건드리기 전에 번호 게이트부터 — 먼저 고쳐 두면 JPQL UPDATE 직전 자동 flush가
+        // 옛 doc_rev를 DB에 되써서 동시 저장 감지가 무력해진다
+        boolean isDocDraft = ApprovalDocSupport.isDocRequest(request);
+        if (isDocDraft) {
+            gateDocRev(request, dto.getExpectedDocRev());
+        }
         request.setTitle(dto.getTitle());
-        if (ApprovalDocSupport.isDocRequest(request)) {
-            requireDocRevMatches(request, dto.getExpectedDocRev());
+        if (isDocDraft) {
             applyDocBody(request, dto.getFormData(), false);
         } else {
             request.setFormData(dto.getFormData());
@@ -383,10 +388,12 @@ public class ApprovalRequestService {
                         throw new ApprovalDocException(400, "DOC_REQUIRED", "‘" + label + "’을 입력해 주세요");
                     });
         }
+        if (dto != null && isDoc) {
+            gateDocRev(request, dto.getExpectedDocRev());   // 필드를 건드리기 전에
+        }
         if (dto != null) {
             request.setTitle(dto.getTitle());
             if (isDoc) {
-                requireDocRevMatches(request, dto.getExpectedDocRev());
                 applyDocBody(request, dto.getFormData(), true);
             } else {
                 request.setFormData(dto.getFormData());
@@ -452,19 +459,26 @@ public class ApprovalRequestService {
         }
     }
 
-    /** 문서형 본문을 소독해 저장하고 doc_text·doc_rev를 갱신한다 */
+    /**
+     * 번호 게이트 — 보낸 번호 확인 + DB에서 원자적으로 +1. 둘 중 하나라도 어긋나면 409.
+     * (읽은 번호와 DB 번호가 같을 때만 올라가므로 동시에 저장해도 하나만 성공한다)
+     */
+    private void gateDocRev(ApprovalRequest request, Integer expectedDocRev) {
+        requireDocRevMatches(request, expectedDocRev);
+        int rev = request.getDocRev() == null ? 0 : request.getDocRev();
+        if (requestRepository.bumpDocRev(request.getId(), rev) == 0) {
+            throw new ApprovalDocException(409, "DOC_CONFLICT", "다른 곳에서 먼저 고쳤어요")
+                    .with("serverRev", rev + 1)   // 동시 저장 경쟁에서만 나오는 경로 — 정확한 값은 클라이언트가 다시 받아 간다
+                    .with("updatedAt", request.getUpdatedAt() == null ? null : request.getUpdatedAt().toString());
+        }
+        request.setDocRev(rev + 1);
+    }
+
+    /** 문서형 본문을 소독해 저장하고 doc_text를 갱신한다 (번호는 gateDocRev가 이미 올렸다) */
     private void applyDocBody(ApprovalRequest request, String formData, boolean submit) {
         ApprovalDocSupport.PreparedBody body = ApprovalDocSupport.prepareRequestBody(formData, submit);
         request.setFormData(body.formData());
         request.setDocText(body.docText());
-        int rev = request.getDocRev() == null ? 0 : request.getDocRev();
-        if (requestRepository.bumpDocRev(request.getId(), rev) == 0) {
-            // 방금 사이에 다른 요청이 먼저 저장했다 (동시 저장 경쟁)
-            throw new ApprovalDocException(409, "DOC_CONFLICT", "다른 곳에서 먼저 고쳤어요")
-                    .with("serverRev", rev + 1)
-                    .with("updatedAt", request.getUpdatedAt() == null ? null : request.getUpdatedAt().toString());
-        }
-        request.setDocRev(rev + 1);
     }
 
     private ApprovalRequest requireOwnDraft(Long id, UserDetails userDetails) {
