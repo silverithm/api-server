@@ -153,6 +153,15 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
     @Query("UPDATE ApprovalRequest a SET a.docRev = a.docRev + 1 WHERE a.id = :id AND a.docRev = :rev")
     int bumpDocRev(@Param("id") Long id, @Param("rev") int rev);
 
+    /**
+     * 미결재 알림 보내기 직전 한 번에 한 서버만 통과시키는 자리 잡기 — 읽은 횟수와 같을 때만 +1 한다.
+     * 1이 돌아온 쪽만 알림을 보낸다(두 서버가 함께 돌아도 한 번만).
+     */
+    @Modifying
+    @Query("UPDATE ApprovalStep s SET s.lastRemindedAt = :now, s.reminderCount = s.reminderCount + 1 "
+            + "WHERE s.id = :stepId AND s.reminderCount = :count")
+    int claimReminder(@Param("stepId") Long stepId, @Param("count") int count, @Param("now") LocalDateTime now);
+
     /** 재기안 사슬을 아래로 따라갈 때 — 이 문서를 원본으로 삼아 고쳐 올린 기안들 */
     List<ApprovalRequest> findByRevisedFromId(Long revisedFromId);
 

@@ -101,6 +101,14 @@ public class ApprovalStep {
     @Column(name = "processed_by_name", length = 100)
     private String processedByName;
 
+    /** 미결재 알림을 마지막으로 보낸 때 / 이 단계에서 보낸 횟수 (V1.123.5) */
+    @Column(name = "last_reminded_at")
+    private LocalDateTime lastRemindedAt;
+
+    @Column(name = "reminder_count", nullable = false)
+    @Builder.Default
+    private Integer reminderCount = 0;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 

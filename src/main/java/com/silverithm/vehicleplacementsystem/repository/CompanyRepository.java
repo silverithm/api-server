@@ -12,6 +12,9 @@ public interface CompanyRepository extends JpaRepository<Company, Long> {
     
     List<Company> findByExposeTrue();
 
+    /** 미결재 알림을 켠 기관 */
+    List<Company> findByApprovalRemindHoursIsNotNull();
+
     Optional<Company> findByCompanyCodeIgnoreCase(String companyCode);
 
     boolean existsByCompanyCode(String companyCode);
