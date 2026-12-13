@@ -353,7 +353,7 @@ public class ApprovalRequestService {
         if (!asDraft) {
             if (hasLine) {
                 // 결재선이 있으면 1단계 결재자에게만 알림
-                notifyStepApprover(saved, saved.currentStep());
+                saved.openSteps().forEach(s -> notifyStepApprover(saved, s));
             } else {
                 notifyAdminsOfSubmission(saved);
             }
@@ -436,7 +436,7 @@ public class ApprovalRequestService {
                 saved.getId(), saved.getTitle(), saved.getSteps().size());
 
         if (hasLine) {
-            notifyStepApprover(saved, saved.currentStep());
+            saved.openSteps().forEach(s -> notifyStepApprover(saved, s));
         } else {
             notifyAdminsOfSubmission(saved);
         }
@@ -558,6 +558,8 @@ public class ApprovalRequestService {
 
         Set<String> seenApprovers = new HashSet<>();
         List<ApprovalAccessService.ResolvedApprover> approvers = new ArrayList<>();
+        List<ApprovalLineEntryDTO> kept = new ArrayList<>();
+        validateFlowEntries(entries);
 
         for (ApprovalLineEntryDTO entry : entries) {
             ApprovalStep.ApproverType approverType;
@@ -580,16 +582,19 @@ public class ApprovalRequestService {
                 continue;
             }
             approvers.add(approver);
+            kept.add(entry);
         }
 
         if (approvers.isEmpty()) {
             return;
         }
 
+        int[] groups = effectiveGroups(kept);
         List<ApprovalStep> steps = new ArrayList<>();
         for (int index = 0; index < approvers.size(); index++) {
             ApprovalAccessService.ResolvedApprover approver = approvers.get(index);
             boolean isLast = index == approvers.size() - 1;
+            boolean agree = !isLast && "AGREE".equalsIgnoreCase(kept.get(index).getRole());
             steps.add(ApprovalStep.builder()
                     .approvalRequest(request)
                     .stepOrder(index + 1)
@@ -597,7 +602,9 @@ public class ApprovalRequestService {
                     .approverRefId(approver.refId())
                     .approverIdLegacy(approver.legacyId())
                     .approverName(approver.name())
-                    .roleLabel(isLast ? ApprovalStep.StepRole.FINAL : ApprovalStep.StepRole.REVIEWER)
+                    .roleLabel(isLast ? ApprovalStep.StepRole.FINAL
+                            : agree ? ApprovalStep.StepRole.AGREE : ApprovalStep.StepRole.REVIEWER)
+                    .parallelGroup(groups[index] == 0 ? null : groups[index])
                     .status(ApprovalStep.StepStatus.PENDING)
                     .build());
         }
@@ -605,6 +612,74 @@ public class ApprovalRequestService {
         request.getSteps().addAll(steps);
         request.setHasApprovalLine(true);
         request.setCurrentStepOrder(1);
+    }
+
+    /**
+     * 결재선 항목의 합의·병렬 규칙 검증 (V1.123.0). role·parallelGroup 을 안 쓰면 아무것도 걸리지 않는다.
+     * 같은 묶음은 연달아 있어야 하고 2명 이상이어야 하며, 마지막(최종 결재)은 묶음·합의가 될 수 없다.
+     */
+    private static void validateFlowEntries(List<ApprovalLineEntryDTO> entries) {
+        for (int i = 0; i < entries.size(); i++) {
+            ApprovalLineEntryDTO e = entries.get(i);
+            String role = e.getRole() == null ? null : e.getRole().trim().toUpperCase();
+            if (role != null && !role.isEmpty() && !Set.of("REVIEWER", "AGREE", "FINAL").contains(role)) {
+                throw flowInvalid("결재 역할이 올바르지 않아요: " + e.getRole());
+            }
+            if (e.getParallelGroup() != null && e.getParallelGroup() < 1) {
+                throw flowInvalid("묶음 번호가 올바르지 않아요");
+            }
+            boolean last = i == entries.size() - 1;
+            if (last && (e.getParallelGroup() != null || "AGREE".equals(role))) {
+                throw flowInvalid("마지막 최종 결재는 합의나 함께 결재가 될 수 없어요");
+            }
+            if (!last && "FINAL".equals(role)) {
+                throw flowInvalid("최종 결재는 결재선의 마지막 한 명이어야 해요");
+            }
+        }
+        java.util.Map<Integer, List<Integer>> byGroup = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < entries.size(); i++) {
+            Integer g = entries.get(i).getParallelGroup();
+            if (g != null) {
+                byGroup.computeIfAbsent(g, k -> new ArrayList<>()).add(i);
+            }
+        }
+        for (List<Integer> idx : byGroup.values()) {
+            if (idx.size() < 2) {
+                throw flowInvalid("함께 결재하는 묶음은 2명 이상이어야 해요");
+            }
+            for (int k = 1; k < idx.size(); k++) {
+                if (idx.get(k) != idx.get(k - 1) + 1) {
+                    throw flowInvalid("함께 결재하는 사람은 결재선에서 연달아 있어야 해요");
+                }
+            }
+        }
+    }
+
+    /**
+     * 기안자 본인을 뺀 뒤 남은 항목의 묶음 번호(0 = 순차). 묶음이 1명만 남으면 순차로 돌리고,
+     * 마지막 사람은 늘 순차 단독 최종 결재다.
+     */
+    private static int[] effectiveGroups(List<ApprovalLineEntryDTO> kept) {
+        int n = kept.size();
+        int[] groups = new int[n];
+        java.util.Map<Integer, Integer> sizes = new java.util.HashMap<>();
+        for (int i = 0; i < n; i++) {
+            Integer g = kept.get(i).getParallelGroup();
+            if (g != null && i < n - 1) {
+                sizes.merge(g, 1, Integer::sum);
+            }
+        }
+        for (int i = 0; i < n - 1; i++) {
+            Integer g = kept.get(i).getParallelGroup();
+            if (g != null && sizes.get(g) >= 2) {
+                groups[i] = g;
+            }
+        }
+        return groups;
+    }
+
+    private static ApprovalDocException flowInvalid(String message) {
+        return new ApprovalDocException(400, "FLOW_LINE_INVALID", message);
     }
 
     /** 결재자의 식별자는 기안자 식별자와 같은 형식이다(관리자 "admin_<id>", 직원 "<id>") */
@@ -693,7 +768,10 @@ public class ApprovalRequestService {
             return forceApprove(request, processedBy, processedByName, caller, signatureBase64, now, approverComment);
         }
 
-        ApprovalStep step = request.currentStep();
+        ApprovalStep step = request.openStepOf(caller.type(), caller.refId());
+        if (step == null) {
+            step = request.currentStep();   // 내 차례가 아니면 지금과 같은 오류가 난다
+        }
         accessService.requireIsStepApprover(caller, step);
 
         step.setStatus(ApprovalStep.StepStatus.APPROVED);
@@ -717,12 +795,33 @@ public class ApprovalRequestService {
             return toDTO(saved);
         }
 
-        request.setCurrentStepOrder(step.getStepOrder() + 1);
+        boolean stayInGroup = false;
+        if (step.getParallelGroup() == null) {
+            request.setCurrentStepOrder(step.getStepOrder() + 1);
+        } else {
+            // 병렬 묶음 — 남은 대기 단계가 있으면 그 묶음에 머물고, 다 끝나면 묶음 다음 순서로 넘어간다
+            final Integer group = step.getParallelGroup();
+            Integer remaining = request.getSteps().stream()
+                    .filter(s -> group.equals(s.getParallelGroup()) && s.getStatus() == ApprovalStep.StepStatus.PENDING)
+                    .map(ApprovalStep::getStepOrder).min(Integer::compare).orElse(null);
+            if (remaining != null) {
+                stayInGroup = true;
+                request.setCurrentStepOrder(remaining);
+            } else {
+                int lastInGroup = request.getSteps().stream()
+                        .filter(s -> group.equals(s.getParallelGroup()))
+                        .map(ApprovalStep::getStepOrder).max(Integer::compare).orElse(step.getStepOrder());
+                request.setCurrentStepOrder(lastInGroup + 1);
+            }
+        }
         ApprovalRequest saved = requestRepository.save(request);
         log.info("[ApprovalRequest] 결재 단계 승인: id={}, step={}/{}, approver={}",
                 saved.getId(), step.getStepOrder(), saved.getSteps().size(), step.getApproverName());
 
-        notifyStepApprover(saved, saved.currentStep());
+        if (!stayInGroup) {
+            // 다음 차례(묶음이면 묶음 전원)에게 알린다. 같은 묶음에 남은 사람이 있으면 새로 알리지 않는다.
+            saved.openSteps().forEach(s -> notifyStepApprover(saved, s));
+        }
         return toDTO(saved);
     }
 
@@ -789,6 +888,12 @@ public class ApprovalRequestService {
             ApprovalStep step = request.currentStep();
             if (step == null) {
                 throw new IllegalStateException("처리할 결재 단계가 없습니다");
+            }
+            if (!force) {
+                ApprovalStep mine = request.openStepOf(caller.type(), caller.refId());
+                if (mine != null) {
+                    step = mine;   // 병렬 묶음에서는 내 단계를 반려한다
+                }
             }
             if (force) {
                 if (!accessService.isCompanyAdmin(caller, request.getCompany().getId())) {

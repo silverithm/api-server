@@ -28,6 +28,10 @@ public class ApprovalStepDTO {
     private String rejectReason;
     private String comment;        // 승인하면서 남긴 의견 (없으면 null)
 
+    /** 병렬 결재 묶음 번호 — 병렬이 아니면 키 자체가 없다 (옛 JSON 모양 그대로) */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Integer parallelGroup;
+
     public static ApprovalStepDTO from(ApprovalStep step) {
         return ApprovalStepDTO.builder()
                 .id(step.getId())
@@ -41,6 +45,7 @@ public class ApprovalStepDTO {
                 .processedAt(step.getProcessedAt())
                 .rejectReason(step.getRejectReason())
                 .comment(step.getComment())
+                .parallelGroup(step.getParallelGroup())
                 .build();
     }
 }

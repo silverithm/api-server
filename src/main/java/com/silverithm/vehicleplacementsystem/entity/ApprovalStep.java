@@ -75,6 +75,10 @@ public class ApprovalStep {
     @Column(name = "approver_comment", length = 1000)
     private String comment;
 
+    /** 병렬 결재 묶음 번호 (V1.123.0). 같은 값끼리 동시에 결재한다. null = 순차 */
+    @Column(name = "parallel_group")
+    private Integer parallelGroup;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
@@ -102,6 +106,7 @@ public class ApprovalStep {
 
     public enum StepRole {
         REVIEWER,  // 검토
+        AGREE,     // 합의 (V1.123.0) — 반려하면 문서 전체 반려, 최종 결재가 될 수 없다
         FINAL      // 최종 결재
     }
 

@@ -180,6 +180,35 @@ public class ApprovalRequest {
                 .orElse(null);
     }
 
+    /**
+     * 지금 열려 있는 결재 단계들. 순차 결재선이면 currentStep() 하나뿐이고,
+     * 병렬 묶음이면 같은 묶음의 아직 대기 중인 단계가 모두 들어 있다.
+     */
+    public List<ApprovalStep> openSteps() {
+        ApprovalStep current = currentStep();
+        if (current == null) {
+            return List.of();
+        }
+        Integer group = current.getParallelGroup();
+        if (group == null) {
+            return List.of(current);
+        }
+        return steps.stream()
+                .filter(s -> group.equals(s.getParallelGroup()) && s.getStatus() == ApprovalStep.StepStatus.PENDING)
+                .sorted(java.util.Comparator.comparing(ApprovalStep::getStepOrder))
+                .toList();
+    }
+
+    /** 열린 단계 중 이 사람의 단계. 없으면 null */
+    public ApprovalStep openStepOf(ApprovalStep.ApproverType type, Long refId) {
+        for (ApprovalStep s : openSteps()) {
+            if (s.getApproverType() == type && refId != null && refId.equals(s.getApproverRefId())) {
+                return s;
+            }
+        }
+        return null;
+    }
+
     public boolean isFinalStep(ApprovalStep step) {
         return step != null && step.getRoleLabel() == ApprovalStep.StepRole.FINAL;
     }

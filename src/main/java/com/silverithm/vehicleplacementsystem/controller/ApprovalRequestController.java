@@ -154,9 +154,11 @@ public class ApprovalRequestController {
             @RequestParam Long companyId,
             @RequestParam String requesterId,
             @RequestParam String requesterName,
+            @RequestHeader(value = "X-Carev-Flow", required = false) String flowHeader,
             @Valid @RequestBody CreateApprovalRequestDTO request) {
 
         try {
+            com.silverithm.vehicleplacementsystem.service.ApprovalFlowSupport.requireFlowClientIfUsed(request, flowHeader);
             log.info("[Approval API] 결재 요청 생성: companyId={}, requester={}", companyId, requesterName);
 
             ApprovalRequestDTO approval = approvalService.createApprovalRequest(
@@ -199,8 +201,10 @@ public class ApprovalRequestController {
     public ResponseEntity<Map<String, Object>> updateDraft(
             @PathVariable Long id,
             @AuthenticationPrincipal UserDetails userDetails,
+            @RequestHeader(value = "X-Carev-Flow", required = false) String flowHeader,
             @Valid @RequestBody CreateApprovalRequestDTO request) {
         try {
+            com.silverithm.vehicleplacementsystem.service.ApprovalFlowSupport.requireFlowClientIfUsed(request, flowHeader);
             ApprovalRequestDTO approval = approvalService.updateDraft(id, userDetails, request);
             return ResponseEntity.ok()
                     .headers(getCorsHeaders())
@@ -232,8 +236,10 @@ public class ApprovalRequestController {
     public ResponseEntity<Map<String, Object>> submitDraft(
             @PathVariable Long id,
             @AuthenticationPrincipal UserDetails userDetails,
+            @RequestHeader(value = "X-Carev-Flow", required = false) String flowHeader,
             @RequestBody(required = false) CreateApprovalRequestDTO request) {
         try {
+            com.silverithm.vehicleplacementsystem.service.ApprovalFlowSupport.requireFlowClientIfUsed(request, flowHeader);
             ApprovalRequestDTO approval = approvalService.submitDraft(id, userDetails, request);
             return ResponseEntity.ok()
                     .headers(getCorsHeaders())
@@ -778,7 +784,7 @@ public class ApprovalRequestController {
         HttpHeaders headers = new HttpHeaders();
         headers.add("Access-Control-Allow-Origin", "*");
         headers.add("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-        headers.add("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Carev-Doc");
+        headers.add("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Carev-Doc, X-Carev-Flow");
         headers.add("Cache-Control", "no-cache, no-store, must-revalidate");
         headers.add("Pragma", "no-cache");
         headers.add("Expires", "0");
