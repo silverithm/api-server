@@ -46,6 +46,11 @@ public class ApprovalDelegationService {
         if (cmd.toId() == null || cmd.startAt() == null || cmd.endAt() == null) {
             throw new IllegalArgumentException("맡는 사람과 기간을 모두 정해 주세요");
         }
+        // DATETIME 은 초 단위 — 밀리초가 반올림돼 경계가 하루 밀리지 않게 초로 자른다
+        cmd = new CreateCommand(cmd.toType(), cmd.toId(),
+                cmd.startAt().truncatedTo(java.time.temporal.ChronoUnit.SECONDS),
+                cmd.endAt().truncatedTo(java.time.temporal.ChronoUnit.SECONDS),
+                cmd.scope(), cmd.templateId(), cmd.reason(), cmd.fromType(), cmd.fromId());
         ApprovalAccessService.ResolvedApprover to = accessService.resolveApprover(toType, cmd.toId(), companyId);
 
         ApprovalAccessService.ResolvedApprover from;

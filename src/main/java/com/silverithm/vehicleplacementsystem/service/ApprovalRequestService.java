@@ -692,7 +692,8 @@ public class ApprovalRequestService {
         for (int index = 0; index < approvers.size(); index++) {
             ApprovalAccessService.ResolvedApprover approver = approvers.get(index);
             boolean isLast = index == approvers.size() - 1;
-            boolean agree = !isLast && "AGREE".equalsIgnoreCase(kept.get(index).getRole());
+            boolean agree = !isLast && kept.get(index).getRole() != null
+                    && "AGREE".equalsIgnoreCase(kept.get(index).getRole().trim());
             steps.add(ApprovalStep.builder()
                     .approvalRequest(request)
                     .stepOrder(index + 1)
@@ -843,7 +844,7 @@ public class ApprovalRequestService {
                                                   UserDetails userDetails, String signatureBase64, boolean force,
                                                   String comment) {
         String approverComment = normalizeApproverComment(comment);
-        ApprovalRequest request = requestRepository.findById(id)
+        ApprovalRequest request = requestRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new RuntimeException("결재 요청을 찾을 수 없습니다: " + id));
         resourceScopeGuard.requireSameCompany(request.getCompany());
 
@@ -943,7 +944,9 @@ public class ApprovalRequestService {
         if (mine != null) {
             return new ActorStep(mine, false);
         }
-        if (delegationRepository != null) {
+        // 기안자 본인은 위임을 통해서도 자기 문서를 결재할 수 없다
+        boolean isDrafter = caller.legacyId() != null && caller.legacyId().equals(request.getRequesterId());
+        if (delegationRepository != null && !isDrafter) {
             Long templateId = request.getTemplate() == null ? null : request.getTemplate().getId();
             for (ApprovalStep open : request.openSteps()) {
                 if (open.getApproverRefId() == null) {
@@ -1025,7 +1028,7 @@ public class ApprovalRequestService {
 
     private ApprovalRequestDTO rejectRequestCore(Long id, String processedBy, String processedByName, String reason,
                                                  UserDetails userDetails, boolean force) {
-        ApprovalRequest request = requestRepository.findById(id)
+        ApprovalRequest request = requestRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new RuntimeException("결재 요청을 찾을 수 없습니다: " + id));
         resourceScopeGuard.requireSameCompany(request.getCompany());
 

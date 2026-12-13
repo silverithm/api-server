@@ -50,7 +50,7 @@ public class ApprovalFlowResponseAdvice implements ResponseBodyAdvice<Object> {
             for (Object v : m.values()) {
                 downgrade(v, depth + 1);
             }
-        } else if (o instanceof Collection<?> c) {
+        } else if (o instanceof Iterable<?> c) {   // List·Set·Page 등
             for (Object v : c) {
                 downgrade(v, depth + 1);
             }

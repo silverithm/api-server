@@ -15,7 +15,7 @@ public interface ApprovalAuditLogRepository extends JpaRepository<ApprovalAuditL
             + "AND (:requestId IS NULL OR l.requestId = :requestId) "
             + "AND (:actorId IS NULL OR l.actorRefId = :actorId) "
             + "AND (:action IS NULL OR l.action = :action) "
-            + "AND l.createdAt >= :from AND l.createdAt <= :to ";
+            + "AND l.createdAt >= :from AND l.createdAt < :to ";
 
     @Query("SELECT l " + FILTER + "ORDER BY l.createdAt DESC, l.id DESC")
     Page<ApprovalAuditLog> search(@Param("companyId") Long companyId, @Param("requestId") Long requestId,

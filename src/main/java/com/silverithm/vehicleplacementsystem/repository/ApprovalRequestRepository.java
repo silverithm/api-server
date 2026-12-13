@@ -65,9 +65,12 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
             "AND (:isAdmin = TRUE "
             + "OR a.requesterId = :callerLegacyId "
             + "OR EXISTS (SELECT 1 FROM ApprovalStep s WHERE s.approvalRequest = a "
-            + "           AND s.approverType = :callerStepType AND s.approverRefId = :callerRefId) "
+            + "           AND ((s.approverType = :callerStepType AND s.approverRefId = :callerRefId) "
+            + "                OR (s.processedByType = :callerStepType AND s.processedByRefId = :callerRefId))) "
             + "OR EXISTS (SELECT 1 FROM ApprovalStep s3, ApprovalDelegation dg WHERE s3.approvalRequest = a "
             + "           AND dg.companyId = a.company.id AND dg.revokedAt IS NULL "
+            + "           AND dg.startAt <= :now AND dg.endAt >= :now "
+            + "           AND (dg.scope = 'ALL' OR dg.templateId = a.template.id) "
             + "           AND dg.toType = :callerStepType AND dg.toRefId = :callerRefId "
             + "           AND dg.fromType = s3.approverType AND dg.fromRefId = s3.approverRefId) "
             + "OR EXISTS (SELECT 1 FROM ApprovalRequestViewer v WHERE v.approvalRequest = a "
@@ -103,7 +106,7 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
            + "                AND LOWER(v2.viewerName) LIKE LOWER(CONCAT('%', :searchQuery, '%')))) "
            + VIEWABLE_CONDITION
            + "ORDER BY a.createdAt DESC")
-    List<ApprovalRequest> searchViewable(
+    List<ApprovalRequest> searchViewableAt(
             @Param("companyId") Long companyId,
             @Param("status") ApprovalStatus status,
             @Param("startDate") LocalDateTime startDate,
@@ -116,8 +119,20 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
             @Param("callerStepType") ApprovalStep.ApproverType callerStepType,
             @Param("callerViewerType") ApprovalViewerType callerViewerType,
             @Param("callerRefId") Long callerRefId,
-            @Param("callerPositionId") Long callerPositionId
+            @Param("callerPositionId") Long callerPositionId,
+            @Param("now") LocalDateTime now
     );
+
+    /** 결재함 목록 — 위임(대결) 기간은 지금 시각 기준 */
+    default List<ApprovalRequest> searchViewable(Long companyId, ApprovalStatus status, LocalDateTime startDate,
+                                                 LocalDateTime endDate, Long templateId, String category,
+                                                 String searchQuery, boolean isAdmin, String callerLegacyId,
+                                                 ApprovalStep.ApproverType callerStepType,
+                                                 ApprovalViewerType callerViewerType, Long callerRefId,
+                                                 Long callerPositionId) {
+        return searchViewableAt(companyId, status, startDate, endDate, templateId, category, searchQuery, isAdmin,
+                callerLegacyId, callerStepType, callerViewerType, callerRefId, callerPositionId, LocalDateTime.now());
+    }
 
     /** 결재함 탭 카운트 — 목록과 같은 열람 범위로 상태별 건수를 센다 (기간·검색은 적용하지 않는다) */
     @Query("SELECT a.status, COUNT(DISTINCT a) FROM ApprovalRequest a "
@@ -125,15 +140,24 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
            + "AND a.status <> ApprovalStatus.DRAFT "
            + VIEWABLE_CONDITION
            + "GROUP BY a.status")
-    List<Object[]> countViewableByStatus(
+    List<Object[]> countViewableByStatusAt(
             @Param("companyId") Long companyId,
             @Param("isAdmin") boolean isAdmin,
             @Param("callerLegacyId") String callerLegacyId,
             @Param("callerStepType") ApprovalStep.ApproverType callerStepType,
             @Param("callerViewerType") ApprovalViewerType callerViewerType,
             @Param("callerRefId") Long callerRefId,
-            @Param("callerPositionId") Long callerPositionId
+            @Param("callerPositionId") Long callerPositionId,
+            @Param("now") LocalDateTime now
     );
+
+    default List<Object[]> countViewableByStatus(Long companyId, boolean isAdmin, String callerLegacyId,
+                                                 ApprovalStep.ApproverType callerStepType,
+                                                 ApprovalViewerType callerViewerType, Long callerRefId,
+                                                 Long callerPositionId) {
+        return countViewableByStatusAt(companyId, isAdmin, callerLegacyId, callerStepType, callerViewerType,
+                callerRefId, callerPositionId, LocalDateTime.now());
+    }
 
     /**
      * 이미 이관된 원본 문서번호들 — 두 번 올려도 중복으로 쌓이지 않게.
@@ -159,8 +183,15 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
      */
     @Modifying
     @Query("UPDATE ApprovalStep s SET s.lastRemindedAt = :now, s.reminderCount = s.reminderCount + 1 "
-            + "WHERE s.id = :stepId AND s.reminderCount = :count")
-    int claimReminder(@Param("stepId") Long stepId, @Param("count") int count, @Param("now") LocalDateTime now);
+            + "WHERE s.id = :stepId AND s.reminderCount = :count "
+            + "AND s.status = :pending")
+    int claimReminderIfPending(@Param("stepId") Long stepId, @Param("count") int count,
+                               @Param("now") LocalDateTime now, @Param("pending") ApprovalStep.StepStatus pending);
+
+    /** 아직 대기 중인 단계만 자리를 잡는다 — 그 사이 처리된 단계에는 독촉하지 않는다 */
+    default int claimReminder(Long stepId, int count, LocalDateTime now) {
+        return claimReminderIfPending(stepId, count, now, ApprovalStep.StepStatus.PENDING);
+    }
 
     /** 공람 받은 사람이 처음 열었을 때 읽은 때를 남긴다 (이미 읽었으면 그대로) */
     @Modifying
@@ -169,6 +200,11 @@ public interface ApprovalRequestRepository extends JpaRepository<ApprovalRequest
     int markCirculationRead(@Param("requestId") Long requestId,
                             @Param("viewerType") com.silverithm.vehicleplacementsystem.entity.ApprovalViewerType viewerType,
                             @Param("refId") Long refId, @Param("now") LocalDateTime now);
+
+    /** 결재 승인·반려 직전에 행을 잠가 병렬 묶음의 동시 처리를 한 줄로 세운다 */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM ApprovalRequest a WHERE a.id = :id")
+    java.util.Optional<ApprovalRequest> findByIdForUpdate(@Param("id") Long id);
 
     /** 재기안 사슬을 아래로 따라갈 때 — 이 문서를 원본으로 삼아 고쳐 올린 기안들 */
     List<ApprovalRequest> findByRevisedFromId(Long revisedFromId);

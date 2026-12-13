@@ -59,6 +59,7 @@ class ApprovalApproveCommentTest {
         request.getSteps().add(step(2, ApprovalStep.StepRole.FINAL, 1L, "원장"));
 
         when(requestRepository.findById(10L)).thenReturn(Optional.of(request));
+        when(requestRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(request));
         when(requestRepository.save(any(ApprovalRequest.class))).thenAnswer(inv -> inv.getArgument(0));
         when(accessService.resolveCaller(any())).thenReturn(new ApprovalAccessService.CallerIdentity(
                 ApprovalStep.ApproverType.MEMBER, REVIEWER_ID, "중간관리자", null, String.valueOf(REVIEWER_ID)));

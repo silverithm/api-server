@@ -41,7 +41,7 @@ public class ApprovalAuditController {
             @RequestParam(defaultValue = "50") int size) {
         try {
             Page<ApprovalAuditLog> result = service.search(userDetails, requestId, actorId, action,
-                    from == null ? null : from.atStartOfDay(), to == null ? null : to.atTime(LocalTime.MAX), page, size);
+                    from == null ? null : from.atStartOfDay(), to == null ? null : to.plusDays(1).atStartOfDay(), page, size);
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("logs", result.getContent().stream().map(ApprovalAuditController::toMap).toList());
             body.put("total", result.getTotalElements());
@@ -63,7 +63,7 @@ public class ApprovalAuditController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
         try {
             byte[] csv = service.exportCsv(userDetails, requestId, actorId, action,
-                    from == null ? null : from.atStartOfDay(), to == null ? null : to.atTime(LocalTime.MAX));
+                    from == null ? null : from.atStartOfDay(), to == null ? null : to.plusDays(1).atStartOfDay());
             HttpHeaders headers = cors();
             headers.add(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"approval-audit-logs.csv\"");
             return ResponseEntity.ok().headers(headers).contentType(new MediaType("text", "csv", java.nio.charset.StandardCharsets.UTF_8)).body(csv);

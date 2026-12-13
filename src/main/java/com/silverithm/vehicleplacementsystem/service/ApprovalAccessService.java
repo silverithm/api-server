@@ -237,9 +237,15 @@ public class ApprovalAccessService {
         if (delegationRepository == null) {
             return false;
         }
-        return delegationRepository.findNotRevokedTo(caller.companyId(), caller.type(), caller.refId()).stream()
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        Long templateId = request.getTemplate() == null ? null : request.getTemplate().getId();
+        boolean delegated = delegationRepository.findNotRevokedTo(caller.companyId(), caller.type(), caller.refId()).stream()
+                .filter(d -> d.isActiveAt(now) && d.appliesTo(templateId))
                 .anyMatch(d -> request.getSteps().stream().anyMatch(step ->
                         step.getApproverType() == d.getFromType() && d.getFromRefId().equals(step.getApproverRefId())));
+        // 대결로 직접 처리한 사람은 위임이 끝나도 자기가 처리한 문서를 계속 볼 수 있다
+        return delegated || request.getSteps().stream().anyMatch(step ->
+                step.getProcessedByType() == caller.type() && caller.refId().equals(step.getProcessedByRefId()));
     }
 
     public void requireCanView(CallerIdentity caller, ApprovalRequest request) {

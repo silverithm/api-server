@@ -86,7 +86,11 @@ public class ApprovalAuditService {
         } catch (NumberFormatException ignored) {
             // 식별자를 못 읽어도 이름은 남긴다
         }
-        record(companyId, requestId, type, ref, name, action, null);
+        try {
+            recordSelf().record(companyId, requestId, type, ref, name, action, null);
+        } catch (Exception e) {
+            log.error("[ApprovalAudit] 기록 실패: action={}, requestId={}, {}", action, requestId, e.getMessage());
+        }
     }
 
     /** 클라이언트가 알리는 출력·내려받기 — 상세를 볼 수 있는 사람만 */
@@ -99,6 +103,9 @@ public class ApprovalAuditService {
         ApprovalAccessService.CallerIdentity caller = accessService.resolveCaller(userDetails);
         ApprovalRequest request = requestRepository.findById(requestId)
                 .orElseThrow(() -> new RuntimeException("결재 요청을 찾을 수 없습니다: " + requestId));
+        if (caller == null || !request.getCompany().getId().equals(caller.companyId())) {
+            throw new RuntimeException("결재 요청을 찾을 수 없습니다: " + requestId);   // 다른 기관 문서의 존재를 알리지 않는다
+        }
         accessService.requireCanView(caller, request);
         recordSelf().record(caller.companyId(), requestId, caller.type(), caller.refId(), caller.name(), act,
                 note == null || note.isBlank() ? null : note);
@@ -120,6 +127,12 @@ public class ApprovalAuditService {
             throw new IllegalArgumentException("한 번에 " + MAX_BULK_DOWNLOAD + "건까지 내려받을 수 있어요");
         }
         ApprovalAccessService.CallerIdentity caller = accessService.resolveCaller(userDetails);
+        if (caller == null) {
+            throw new SecurityException("인증 정보가 없습니다");
+        }
+        // 감사를 안 켠 기관이면 문서마다 새 트랜잭션을 열 필요가 없다
+        boolean auditOn = companyRepository.findById(caller.companyId())
+                .map(Company::isApprovalAuditEnabled).orElse(false);
         List<Long> allowed = new java.util.ArrayList<>();
         List<Map<String, Object>> denied = new java.util.ArrayList<>();
         for (Long id : new java.util.LinkedHashSet<>(ids)) {
@@ -127,14 +140,14 @@ public class ApprovalAuditService {
             String reason = null;
             if (r == null || caller == null || !caller.companyId().equals(r.getCompany().getId())) {
                 reason = "문서를 찾을 수 없어요";
-            } else if (r.getStatus() == ApprovalRequest.ApprovalStatus.DRAFT) {
-                reason = "임시저장 문서는 내려받을 수 없어요";
             } else if (!accessService.canView(caller, r)) {
                 reason = "열람 권한이 없어요";
+            } else if (r.getStatus() == ApprovalRequest.ApprovalStatus.DRAFT) {
+                reason = "임시저장 문서는 내려받을 수 없어요";
             }
             if (reason == null) {
                 allowed.add(id);
-                recordSelf().record(caller.companyId(), id, caller.type(), caller.refId(), caller.name(),
+                if (auditOn) recordSelf().record(caller.companyId(), id, caller.type(), caller.refId(), caller.name(),
                         "DOWNLOAD", "일괄 PDF");
             } else {
                 Map<String, Object> d = new java.util.LinkedHashMap<>();
@@ -202,7 +215,9 @@ public class ApprovalAuditService {
             return "";
         }
         String s = v;
-        if (!s.isEmpty() && "=+-@\t\r".indexOf(s.charAt(0)) >= 0) {
+        String lead = s.stripLeading();
+        if (!lead.isEmpty() && "=+-@\t\r\n".indexOf(lead.charAt(0)) >= 0
+                || !s.isEmpty() && "=+-@\t\r\n".indexOf(s.charAt(0)) >= 0) {
             s = "'" + s;
         }
         if (s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")) {

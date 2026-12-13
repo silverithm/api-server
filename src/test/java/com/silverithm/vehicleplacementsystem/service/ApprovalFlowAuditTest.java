@@ -220,6 +220,8 @@ class ApprovalFlowAuditTest {
         String csv = new String(auditService.exportCsv(로그인, id, null, "VIEW", null, null), java.nio.charset.StandardCharsets.UTF_8);
         assertThat(csv).startsWith("\uFEFF시각,동작,사람,문서번호,상세,IP");
         assertThat(csv).contains("\"'=SUM(A1),이수나\"\"\"");
+        assertThat(ApprovalAuditService.csv("  =HYPERLINK(1)")).startsWith("'");
+        assertThat(ApprovalAuditService.csv("\n=1")).contains("'");
     }
 
     @Test

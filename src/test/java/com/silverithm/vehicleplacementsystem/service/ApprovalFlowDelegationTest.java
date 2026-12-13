@@ -302,4 +302,51 @@ class ApprovalFlowDelegationTest {
                 com.silverithm.vehicleplacementsystem.entity.ApprovalViewerType.MEMBER, 5L, -1L)).hasSize(1);
         assertThat(id).isNotNull();
     }
+
+    @Test
+    @DisplayName("리뷰 반영 — 기안자는 대결로 자기 문서를 결재 못 하고, 만료·다른 양식 위임으로는 열람도 못 하며, 처리한 사람은 위임이 끝나도 문서를 본다")
+    void 리뷰_반영() {
+        // 기안자(9)에게 결재자 1이 맡겨도 9번이 올린 문서는 9번이 결재할 수 없다
+        맡긴다(1, 9, "ALL", null);
+        Long own = 상신(formTemplate, 1, 2);
+        assertThatThrownBy(() -> 승인(own, 9)).isInstanceOf(SecurityException.class);
+
+        // 다른 양식 위임 → 결재함에 안 보이고, 만료된 위임도 안 보인다
+        로그인한다(1, "직원1");
+        delegationService.create(로그인, 명령(5, LocalDateTime.now().minusHours(1), LocalDateTime.now().plusDays(1),
+                "TEMPLATE", otherTemplate.getId()));
+        em.flush();
+        em.clear();
+        java.util.function.Supplier<Integer> 목록 = () -> requestRepository.searchViewable(company.getId(), null,
+                LocalDateTime.now().minusDays(1), LocalDateTime.now().plusDays(1), null, null, null,
+                false, "5", ApprovalStep.ApproverType.MEMBER,
+                com.silverithm.vehicleplacementsystem.entity.ApprovalViewerType.MEMBER, 5L, -1L).size();
+        assertThat(목록.get()).isZero();   // formTemplate 문서이므로 TEMPLATE(otherTemplate) 위임은 해당 없음
+
+        // 만료: 지난 기간 위임은 직접 넣어 확인
+        delegationRepository.save(com.silverithm.vehicleplacementsystem.entity.ApprovalDelegation.builder()
+                .companyId(company.getId()).fromType(ApprovalStep.ApproverType.MEMBER).fromRefId(1L).fromName("직원1")
+                .toType(ApprovalStep.ApproverType.MEMBER).toRefId(6L).toName("직원6")
+                .startAt(LocalDateTime.now().minusDays(5)).endAt(LocalDateTime.now().minusDays(1))
+                .scope("ALL").createdByType(ApprovalStep.ApproverType.MEMBER).createdByRefId(1L).createdByName("직원1").build());
+        em.flush();
+        em.clear();
+        assertThat(requestRepository.searchViewable(company.getId(), null,
+                LocalDateTime.now().minusDays(1), LocalDateTime.now().plusDays(1), null, null, null,
+                false, "6", ApprovalStep.ApproverType.MEMBER,
+                com.silverithm.vehicleplacementsystem.entity.ApprovalViewerType.MEMBER, 6L, -1L)).isEmpty();
+
+        // 대결로 처리한 사람(5가 아닌 7)은 위임이 철회돼도 그 문서를 계속 볼 수 있다
+        Map<String, Object> d = 맡긴다(2, 7, "ALL", null);
+        Long id = 상신(formTemplate, 2);
+        승인(id, 7);
+        로그인한다(2, "직원2");
+        delegationService.revoke(로그인, (Long) d.get("id"));
+        em.flush();
+        em.clear();
+        assertThat(requestRepository.searchViewable(company.getId(), null,
+                LocalDateTime.now().minusDays(1), LocalDateTime.now().plusDays(1), null, null, null,
+                false, "7", ApprovalStep.ApproverType.MEMBER,
+                com.silverithm.vehicleplacementsystem.entity.ApprovalViewerType.MEMBER, 7L, -1L)).hasSize(1);
+    }
 }

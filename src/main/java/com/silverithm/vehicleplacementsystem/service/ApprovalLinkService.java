@@ -63,11 +63,11 @@ public class ApprovalLinkService {
             if (existing.contains(id)) {
                 continue;   // 이미 걸려 있는 건 지금 열람 권한이 없어도 그대로 둔다
             }
-            ApprovalRequest target = requestRepository.findById(id)
-                    .orElseThrow(() -> new IllegalArgumentException("연결할 문서를 찾을 수 없어요: " + id));
-            if (!companyId.equals(target.getCompany().getId()) || !accessService.canView(caller, target)
+            ApprovalRequest target = requestRepository.findById(id).orElse(null);
+            // 없는 문서·다른 기관 문서·볼 수 없는 문서·임시저장은 같은 말로 답한다(존재 여부를 알리지 않는다)
+            if (target == null || !companyId.equals(target.getCompany().getId()) || !accessService.canView(caller, target)
                     || target.getStatus() == ApprovalRequest.ApprovalStatus.DRAFT) {
-                throw new IllegalArgumentException("열람할 수 없는 문서는 연결할 수 없어요: " + id);
+                throw new IllegalArgumentException("연결할 수 없는 문서예요: " + id);
             }
         }
         for (Long id : existing) {
