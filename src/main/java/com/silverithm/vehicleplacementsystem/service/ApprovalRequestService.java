@@ -468,10 +468,12 @@ public class ApprovalRequestService {
 
         // 문서형은 어떤 필드도 건드리기 전에 번호 게이트부터 — 먼저 고쳐 두면 JPQL UPDATE 직전 자동 flush가
         // 옛 doc_rev를 DB에 되써서 동시 저장 감지가 무력해진다
-        boolean isDocDraft = resolveDocMode(request, dto);
-        if (isDocDraft) {
-            gateDocRev(request, dto.getExpectedDocRev());
+        boolean wasDoc = ApprovalDocSupport.isDocRequest(request);
+        boolean isDocDraft = decideDocMode(request, dto);
+        if (wasDoc || isDocDraft) {
+            gateDocRev(request, dto.getExpectedDocRev());   // 문서 → 폼 되돌리기도 번호를 확인하고 올린다
         }
+        applyDocModeChange(request, wasDoc, isDocDraft);
         request.setTitle(dto.getTitle());
         if (isDocDraft) {
             applyDocBody(request, dto.getFormData(), false);
@@ -504,7 +506,8 @@ public class ApprovalRequestService {
     private ApprovalRequestDTO submitDraftCore(Long id, UserDetails userDetails, CreateApprovalRequestDTO dto) {
         ApprovalRequest request = requireOwnDraft(id, userDetails);
 
-        boolean isDoc = dto == null ? ApprovalDocSupport.isDocRequest(request) : resolveDocMode(request, dto);
+        boolean wasDoc = ApprovalDocSupport.isDocRequest(request);
+        boolean isDoc = dto == null ? wasDoc : decideDocMode(request, dto);
         if (isDoc && dto == null) {
             // 본문을 새로 받지 않아도 저장돼 있는 본문의 필수 칸은 상신 때 다시 본다
             ApprovalDocSanitizer.firstEmptyRequiredLabel(ApprovalDocSupport.readStoredHtml(docBodyOf(request)))
@@ -512,10 +515,11 @@ public class ApprovalRequestService {
                         throw new ApprovalDocException(400, "DOC_REQUIRED", "‘" + label + "’을 입력해 주세요");
                     });
         }
-        if (dto != null && isDoc) {
+        if (dto != null && (wasDoc || isDoc)) {
             gateDocRev(request, dto.getExpectedDocRev());   // 필드를 건드리기 전에
         }
         if (dto != null) {
+            applyDocModeChange(request, wasDoc, isDoc);
             request.setTitle(dto.getTitle());
             if (isDoc) {
                 applyDocBody(request, dto.getFormData(), true);
@@ -580,7 +584,7 @@ public class ApprovalRequestService {
      *   docMode:false 로 명시하면 폼으로 되돌린다(문서 본문 정리).
      * - 일반 폼 임시저장: docMode:true 가 오면 문서로 전환한다(문서형을 켠 기관만).
      */
-    private boolean resolveDocMode(ApprovalRequest request, CreateApprovalRequestDTO dto) {
+    private boolean decideDocMode(ApprovalRequest request, CreateApprovalRequestDTO dto) {
         if (ApprovalDocSupport.isDocTemplate(request.getTemplate())) {
             return true;
         }
@@ -590,24 +594,29 @@ public class ApprovalRequestService {
                 throw new ApprovalDocException(409, "DOC_MODE_DRAFT",
                         "웹에서 문서로 쓰던 기안이에요. 웹에서 이어서 써 주세요.");
             }
-            if (!want) {
-                request.setDocMode(false);
-                request.setDocText(null);
-                if (docBodies != null) {
-                    docBodies.delete(request.getId());
-                }
-                return false;
-            }
-            return true;
+            return want;
         }
         if (Boolean.TRUE.equals(want)) {
             if (!request.getCompany().isApprovalDocEnabled()) {
                 throw ApprovalDocException.disabled();
             }
-            request.setDocMode(true);
             return true;
         }
         return false;
+    }
+
+    /** 번호 게이트를 통과한 뒤에 '문서로 쓰기' 표시를 바꾼다(게이트 전에 엔티티를 고치면 자동 flush 가 옛 번호를 되쓴다) */
+    private void applyDocModeChange(ApprovalRequest request, boolean wasDoc, boolean isDoc) {
+        if (ApprovalDocSupport.isDocTemplate(request.getTemplate()) || wasDoc == isDoc) {
+            return;
+        }
+        request.setDocMode(isDoc);
+        if (!isDoc) {   // 폼으로 되돌림 — 문서 본문·검색 글자를 정리한다
+            request.setDocText(null);
+            if (docBodies != null) {
+                docBodies.delete(request.getId());
+            }
+        }
     }
 
     /** 문서형 임시저장 충돌 감지 — 보낸 번호가 있고 서버 번호와 다르면 409 */

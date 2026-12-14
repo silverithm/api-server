@@ -274,4 +274,26 @@ class ApprovalDocModeTest {
         assertThat(r.getDocMode()).isNull();
         assertThat(service.getApprovalRequest(r.getId(), 로그인, true).getFormData()).contains("__doc");
     }
+
+    @Test
+    @DisplayName("되돌리기도 번호를 확인하고 올린다 — 옛 번호로 되돌리면 409, 되돌린 뒤 옛 번호로 문서 저장해도 409")
+    void 되돌리기_번호() {
+        Long id = service.createApprovalRequest(company.getId(), "9", "이수나", dto(formTemplate, 문서본문(표), true, true)).getId();
+        flush();
+        CreateApprovalRequestDTO stale = dto(formTemplate, "{\"a\":2}", false, true);
+        stale.setExpectedDocRev(5);   // 서버 번호는 0
+        assertThatThrownBy(() -> service.updateDraft(id, 로그인, stale))
+                .isInstanceOfSatisfying(ApprovalDocException.class, e -> assertThat(e.getCode()).isEqualTo("DOC_CONFLICT"));
+        flush();
+        assertThat(requestRepository.findById(id).orElseThrow().isDocMode()).isTrue();
+
+        CreateApprovalRequestDTO back = dto(formTemplate, "{\"a\":2}", false, true);
+        back.setExpectedDocRev(0);
+        service.updateDraft(id, 로그인, back);
+        flush();
+        CreateApprovalRequestDTO zombie = dto(formTemplate, 문서본문(표), true, true);
+        zombie.setExpectedDocRev(0);   // 되돌리기 전에 열어 둔 화면
+        assertThatThrownBy(() -> service.updateDraft(id, 로그인, zombie))
+                .isInstanceOfSatisfying(ApprovalDocException.class, e -> assertThat(e.getCode()).isEqualTo("DOC_CONFLICT"));
+    }
 }
