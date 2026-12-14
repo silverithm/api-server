@@ -393,7 +393,9 @@ public class ApprovalRequestService {
         String formData = dto.getFormData();
         String docText = null;
         String docBodyJson = null;
-        if (ApprovalDocSupport.isDocTemplate(template)) {
+        // 폼·혼합 양식을 '문서로 쓰기'로 올리는 요청(웹만 보낸다) — 본문은 문서형과 같게 다룬다
+        boolean docModeRequest = !ApprovalDocSupport.isDocTemplate(template) && Boolean.TRUE.equals(dto.getDocMode());
+        if (ApprovalDocSupport.isDocTemplate(template) || docModeRequest) {
             if (!company.isApprovalDocEnabled()) {
                 throw ApprovalDocException.disabled();   // 운영자가 문서형을 끈 기관은 새 문서형 기안을 시작할 수 없다
             }
@@ -412,6 +414,7 @@ public class ApprovalRequestService {
                 .status(asDraft ? ApprovalStatus.DRAFT : ApprovalStatus.PENDING)
                 .formData(formData)
                 .docText(docText)
+                .docMode(docModeRequest)
                 .attachmentUrl(dto.getAttachmentUrl())
                 .attachmentFileName(dto.getAttachmentFileName())
                 .attachmentFileSize(dto.getAttachmentFileSize())
@@ -465,7 +468,7 @@ public class ApprovalRequestService {
 
         // 문서형은 어떤 필드도 건드리기 전에 번호 게이트부터 — 먼저 고쳐 두면 JPQL UPDATE 직전 자동 flush가
         // 옛 doc_rev를 DB에 되써서 동시 저장 감지가 무력해진다
-        boolean isDocDraft = ApprovalDocSupport.isDocRequest(request);
+        boolean isDocDraft = resolveDocMode(request, dto);
         if (isDocDraft) {
             gateDocRev(request, dto.getExpectedDocRev());
         }
@@ -501,7 +504,7 @@ public class ApprovalRequestService {
     private ApprovalRequestDTO submitDraftCore(Long id, UserDetails userDetails, CreateApprovalRequestDTO dto) {
         ApprovalRequest request = requireOwnDraft(id, userDetails);
 
-        boolean isDoc = ApprovalDocSupport.isDocRequest(request);
+        boolean isDoc = dto == null ? ApprovalDocSupport.isDocRequest(request) : resolveDocMode(request, dto);
         if (isDoc && dto == null) {
             // 본문을 새로 받지 않아도 저장돼 있는 본문의 필수 칸은 상신 때 다시 본다
             ApprovalDocSanitizer.firstEmptyRequiredLabel(ApprovalDocSupport.readStoredHtml(docBodyOf(request)))
@@ -568,6 +571,43 @@ public class ApprovalRequestService {
         }
 
         return origin;
+    }
+
+    /**
+     * 임시저장을 고치거나 상신할 때 이 요청의 본문을 문서로 다룰지 정한다(필요하면 '문서로 쓰기' 표시를 바꾼다).
+     * - 문서형 양식: 항상 문서.
+     * - 문서로 쓰던 폼 임시저장(docMode): docMode 없이(=앱 폼 화면) 오면 409 — 폼 본문으로 덮어쓰지 않는다.
+     *   docMode:false 로 명시하면 폼으로 되돌린다(문서 본문 정리).
+     * - 일반 폼 임시저장: docMode:true 가 오면 문서로 전환한다(문서형을 켠 기관만).
+     */
+    private boolean resolveDocMode(ApprovalRequest request, CreateApprovalRequestDTO dto) {
+        if (ApprovalDocSupport.isDocTemplate(request.getTemplate())) {
+            return true;
+        }
+        Boolean want = dto.getDocMode();
+        if (request.isDocMode()) {
+            if (want == null) {
+                throw new ApprovalDocException(409, "DOC_MODE_DRAFT",
+                        "웹에서 문서로 쓰던 기안이에요. 웹에서 이어서 써 주세요.");
+            }
+            if (!want) {
+                request.setDocMode(false);
+                request.setDocText(null);
+                if (docBodies != null) {
+                    docBodies.delete(request.getId());
+                }
+                return false;
+            }
+            return true;
+        }
+        if (Boolean.TRUE.equals(want)) {
+            if (!request.getCompany().isApprovalDocEnabled()) {
+                throw ApprovalDocException.disabled();
+            }
+            request.setDocMode(true);
+            return true;
+        }
+        return false;
     }
 
     /** 문서형 임시저장 충돌 감지 — 보낸 번호가 있고 서버 번호와 다르면 409 */
@@ -1651,6 +1691,9 @@ public class ApprovalRequestService {
 
     private ApprovalRequestDTO toDTO(ApprovalRequest request, boolean withDocBody) {
         ApprovalRequestDTO dto = ApprovalRequestDTO.from(request);
+        if (request.isDocMode()) {
+            dto.setDocMode(true);
+        }
         if (ApprovalDocSupport.isDocRequest(request)) {
             dto.setDocRev(request.getDocRev() == null ? 0 : request.getDocRev());
             if (withDocBody && docBodies != null) {

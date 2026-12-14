@@ -143,6 +143,11 @@ public class ApprovalRequest {
     @Builder.Default
     private Integer docRev = 0;
 
+    /** 폼·혼합 양식을 '문서로 쓰기'(진짜 문서 편집)로 기안했는지 — 본문은 문서형과 같은 방식으로 저장한다 */
+    @Column(name = "doc_mode", nullable = false)
+    @Builder.Default
+    private boolean docMode = false;
+
     /** 문서형 검색용 글자(머리칸 th 제외). 칸 조립식은 null */
     @Column(name = "doc_text", columnDefinition = "MEDIUMTEXT")
     private String docText;

@@ -66,6 +66,10 @@ public class ApprovalRequestDTO {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Integer docRev;
 
+    /** '문서로 쓰기'로 기안한 요청이면 true. 아니면 키 자체가 없다 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean docMode;
+
     /** X-Carev-Doc 헤더가 없는 옛 클라이언트가 문서형 본문을 요청했을 때의 안내 문구 */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String docBlockedMessage;

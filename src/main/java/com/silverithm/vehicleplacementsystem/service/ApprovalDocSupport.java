@@ -34,7 +34,7 @@ public final class ApprovalDocSupport {
     }
 
     public static boolean isDocRequest(ApprovalRequest request) {
-        return request != null && isDocTemplate(request.getTemplate());
+        return request != null && (isDocTemplate(request.getTemplate()) || request.isDocMode());
     }
 
     /** 요청 헤더 {@code X-Carev-Doc: 1} 이 있는 새 클라이언트인지 */

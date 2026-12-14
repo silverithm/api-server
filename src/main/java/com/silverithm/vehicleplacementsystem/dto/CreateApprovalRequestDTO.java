@@ -61,6 +61,12 @@ public class CreateApprovalRequestDTO {
      */
     private Integer expectedDocRev;
 
+    /**
+     * 폼·혼합 양식을 문서로 쓰기로 올린다(true) / 문서로 쓰던 임시저장을 폼으로 되돌린다(false, 수정·상신만).
+     * 보내지 않으면 지금까지와 같다.
+     */
+    private Boolean docMode;
+
     public boolean isDraft() {
         return Boolean.TRUE.equals(draft);
     }
