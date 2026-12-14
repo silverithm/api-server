@@ -355,4 +355,26 @@ class ApprovalDocSanitizerTest {
         String span = "<span data-carev-field=\"text\" data-value=\"" + "가".repeat(200) + "\"></span>";
         assertThatThrownBy(() -> clean("<p>" + span.repeat(1001) + "</p>")).isInstanceOf(ApprovalDocException.class);
     }
+
+    @Test
+    @DisplayName("긴 글(textarea) 채울 칸 — 줄바꿈 포함 값 보존, 5000자까지, 5001자면 값 속성만 빠지고, 필수·검색 글자에 걸린다")
+    void 긴_글_칸() {
+        String span = "<p><span data-carev-field=\"textarea\" data-key=\"memo\" data-label=\"상담 내용\" data-required=\"true\"%s></span></p>";
+        String html = clean(String.format(span, " data-value=\"첫 줄\n둘째 줄 감기\""));
+        assertThat(html).contains("data-carev-field=\"textarea\"").contains("data-value=\"첫 줄\n둘째 줄 감기\"");
+        assertThat(clean(html)).isEqualTo(html);   // 정규형이 왕복해도 그대로
+        assertThat(ApprovalDocSanitizer.extractText(html)).contains("둘째 줄 감기");
+        assertThat(ApprovalDocSanitizer.firstEmptyRequiredLabel(html)).isEmpty();
+
+        String max = "가".repeat(5000);
+        assertThat(clean(String.format(span, " data-value=\"" + max + "\""))).contains("data-value=\"" + max + "\"");
+        String over = clean(String.format(span, " data-value=\"" + max + "가\""));
+        assertThat(over).contains("data-carev-field=\"textarea\"").doesNotContain("data-value");
+        assertThat(ApprovalDocSanitizer.firstEmptyRequiredLabel(over)).contains("상담 내용");   // 값이 빠졌으니 필수 검사에 걸린다
+
+        // 다른 종류는 그대로 200자까지
+        String text201 = clean("<p><span data-carev-field=\"text\" data-key=\"t\" data-label=\"메모\" data-value=\""
+                + "가".repeat(201) + "\"></span></p>");
+        assertThat(text201).doesNotContain("data-value");
+    }
 }

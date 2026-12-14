@@ -73,7 +73,10 @@ public final class ApprovalDocSanitizer {
     private static final Pattern COLWIDTH = Pattern.compile("^\\d{1,4}(?:,\\d{1,4}){0,19}$");
     private static final Pattern HEX_COLOR = Pattern.compile("^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$");
     private static final Set<String> BORDER_KINDS = Set.of("none", "thin", "medium", "thick");
-    private static final Set<String> FIELD_TYPES = Set.of("date", "number", "select", "checkbox", "text");
+    /** 채울 칸 값 길이 상한 — 긴 글(textarea)만 길게 받는다 */
+    private static final int MAX_FIELD_VALUE = 200;
+    private static final int MAX_TEXTAREA_VALUE = 5000;
+    private static final Set<String> FIELD_TYPES = Set.of("date", "number", "select", "checkbox", "text", "textarea");
     private static final String DATA_PNG = "data:image/png;base64,";
     private static final String DATA_JPEG = "data:image/jpeg;base64,";
     private static final String DATA_WEBP = "data:image/webp;base64,";
@@ -434,7 +437,8 @@ public final class ApprovalDocSanitizer {
                     case "data-label" -> !v.isEmpty() && v.length() <= 40;
                     case "data-required" -> v.equals("true") || v.equals("false");
                     case "data-options" -> !v.isEmpty() && v.length() <= 500;
-                    case "data-value" -> !v.isEmpty() && v.length() <= 200
+                    case "data-value" -> !v.isEmpty()
+                            && v.length() <= ("textarea".equals(type) ? MAX_TEXTAREA_VALUE : MAX_FIELD_VALUE)
                             && (!"checkbox".equals(type) || v.equals("true") || v.equals("false"));
                     case "data-calc" -> v.startsWith("sum:") && GROUP.matcher(v.substring(4)).matches();
                     case "data-sum-group" -> GROUP.matcher(v).matches();
