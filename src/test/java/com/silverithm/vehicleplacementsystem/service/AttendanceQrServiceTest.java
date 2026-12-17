@@ -549,21 +549,106 @@ class AttendanceQrServiceTest {
         assertThat(c.checkedOut()).isZero();
     }
 
+    private java.time.Instant kst(int hour, int minute, int second) {
+        return LocalDateTime.of(2026, 11, 30, hour, minute, second).atZone(AttendanceQrService.SEOUL).toInstant();
+    }
+
+    private com.silverithm.vehicleplacementsystem.entity.EmployeeAttendance todayRow() {
+        em.flush();
+        em.clear();
+        return attendanceRepository.findByMemberIdAndDate(kim.getId(), LocalDate.of(2026, 11, 30)).orElseThrow();
+    }
+
     @Test
-    @DisplayName("퇴근 바로 뒤에 다시 찍어도 기다리는 시간 없이 새 출근이 된다 — 퇴근 시각을 옮기는 일은 관리자가 고친다")
-    void rescanRightAfterCheckOutStartsNewPeriod() {
-        at(kst(9, 0));
+    @DisplayName("퇴근을 찍은 화면이 같은 QR을 1초 뒤 또 읽어도 출근이 두 번 생기지 않는다 (12/17 숲속 18:01:22→18:01:23)")
+    void sameScreenRescanAfterCheckOutDoesNotStartNewPeriod() {
+        at(kst(8, 17, 56));
+        scan("AUTO", LAT, LNG, 20);
+        at(kst(18, 1, 21));
+        assertThat(scan("AUTO", LAT, LNG, 20).result()).isEqualTo("NEED_CONFIRM_CHECK_OUT");
+        at(kst(18, 1, 22));
+        assertThat(scan("CHECK_OUT", LAT, LNG, 20).result()).isEqualTo("CHECK_OUT");
+        at(kst(18, 1, 23));
+        QrCheckResponse again = scan("AUTO", LAT, LNG, 20);
+        assertThat(again.result()).isEqualTo("NEED_CONFIRM_CHECK_OUT");
+        assertThat(again.checkOutTime()).isEqualTo("18:01"); // 새 앱은 이 값으로 '이미 퇴근했어요'를 가린다
+        var row = todayRow();
+        assertThat(row.spans()).hasSize(1);
+        assertThat(row.getCheckInTime()).hasToString("08:17");
+        assertThat(row.getCheckOutTime()).hasToString("18:01");
+    }
+
+    @Test
+    @DisplayName("퇴근한 지 30분 안에 다시 찍으면 되묻고, 그렇다고 하면 퇴근 시각만 옮긴다")
+    void rescanWithinGuardAsksThenMovesOut() {
+        at(kst(8, 18));
+        scan("AUTO", LAT, LNG, 10);
+        at(kst(17, 26));
+        scan("CHECK_OUT", LAT, LNG, 10);
+        at(kst(17, 55));
+        assertThat(scan("AUTO", LAT, LNG, 10).result()).isEqualTo("NEED_CONFIRM_CHECK_OUT");
+        assertThat(todayRow().getCheckOutTime()).hasToString("17:26"); // 되묻기만 하고 쓰지 않는다
+        assertThat(scan("CHECK_OUT", LAT, LNG, 10).result()).isEqualTo("CHECK_OUT");
+        var row = todayRow();
+        assertThat(row.spans()).hasSize(1);
+        assertThat(row.getCheckOutTime()).hasToString("17:55");
+    }
+
+    @Test
+    @DisplayName("퇴근한 지 30분이 지나면 새 출근이다")
+    void rescanAfterGuardStartsNewPeriod() {
+        at(kst(8, 0));
         scan("AUTO", LAT, LNG, 10);
         at(kst(10, 0));
         scan("CHECK_OUT", LAT, LNG, 10);
-        at(kst(10, 5));
-        QrCheckResponse again = scan("AUTO", LAT, LNG, 10);
-        assertThat(again.result()).isEqualTo("CHECK_IN");
-        assertThat(again.checkInTime()).isEqualTo("10:05");
-        assertThat(again.checkOutTime()).isNull();
-        var row = attendanceRepository.findByMemberIdAndDate(kim.getId(), LocalDate.of(2026, 11, 30)).orElseThrow();
-        assertThat(row.spans()).extracting(s -> s.in().toString()).containsExactly("09:00", "10:05");
-        assertThat(row.spans().get(0).out()).hasToString("10:00");
+        at(kst(10, 29));
+        assertThat(scan("AUTO", LAT, LNG, 10).result()).isEqualTo("NEED_CONFIRM_CHECK_OUT");
+        at(kst(10, 30));
+        assertThat(scan("AUTO", LAT, LNG, 10).result()).isEqualTo("CHECK_IN");
+        assertThat(todayRow().spans()).extracting(s -> s.in().toString()).containsExactly("08:00", "10:30");
+    }
+
+    @Test
+    @DisplayName("'다시 출근하기'(CHECK_IN)를 직접 고르면 30분 안이라도 새 출근, 근무 중이면 여전히 되묻는다")
+    void explicitCheckInStartsNewPeriod() {
+        at(kst(8, 0));
+        assertThat(scan("CHECK_IN", LAT, LNG, 10).result()).isEqualTo("CHECK_IN");
+        at(kst(9, 0));
+        assertThat(scan("CHECK_IN", LAT, LNG, 10).result()).isEqualTo("NEED_CONFIRM_CHECK_OUT");
+        scan("CHECK_OUT", LAT, LNG, 10);
+        at(kst(9, 5));
+        assertThat(scan("CHECK_IN", LAT, LNG, 10).result()).isEqualTo("CHECK_IN");
+        assertThat(todayRow().spans()).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("출근하자마자 잘못 누른 퇴근은 다시 찍으면 거둬진다 — 처음 출근이 이어진다 (12/14 07:59→08:00→08:00)")
+    void mistakenCheckOutIsCancelled() {
+        at(kst(7, 59, 50));
+        scan("AUTO", LAT, LNG, 10);
+        at(kst(8, 0, 5));
+        scan("CHECK_OUT", LAT, LNG, 10);
+        at(kst(8, 0, 50));
+        QrCheckResponse back = scan("AUTO", LAT, LNG, 10);
+        assertThat(back.result()).isEqualTo("CHECK_IN");
+        assertThat(back.checkInTime()).isEqualTo("07:59");
+        assertThat(back.checkOutTime()).isNull();
+        var row = todayRow();
+        assertThat(row.spans()).hasSize(1);
+        assertThat(row.isWorking()).isTrue();
+        assertThat(row.getCheckInTime()).hasToString("07:59");
+    }
+
+    @Test
+    @DisplayName("저녁에야 출근·퇴근을 몰아 찍어도, 몇 초 뒤 또 읽힌 QR이 방금 퇴근을 거두지 않는다")
+    void sameScreenRescanKeepsShortPeriod() {
+        at(kst(18, 0, 0));
+        scan("AUTO", LAT, LNG, 10);
+        at(kst(18, 1, 0));
+        scan("CHECK_OUT", LAT, LNG, 10);
+        at(kst(18, 1, 9));
+        assertThat(scan("AUTO", LAT, LNG, 10).result()).isEqualTo("NEED_CONFIRM_CHECK_OUT");
+        assertThat(todayRow().getCheckOutTime()).hasToString("18:01");
     }
 
     @Test

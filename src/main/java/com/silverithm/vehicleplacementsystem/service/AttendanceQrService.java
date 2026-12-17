@@ -24,6 +24,7 @@ import com.silverithm.vehicleplacementsystem.util.QrSvg;
 import java.net.URI;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -64,6 +65,12 @@ public class AttendanceQrService {
     private static final SecureRandom RANDOM = new SecureRandom();
     /** 관리자가 손으로 넣을 수 있는 하루 구간 수 */
     static final int MAX_PERIODS = 10;
+    /** 퇴근한 지 이만큼(분) 안에 다시 읽히면 새 출근으로 치지 않고 되묻는다 — 오후 출근은 몇 시간 뒤다 */
+    static final int AFTER_OUT_GUARD_MIN = 30;
+    /** 출근하자마자 잘못 누른 퇴근으로 보는 길이(분) — 이보다 짧은 구간은 다시 찍으면 퇴근을 거둔다 */
+    static final int MISTAKEN_OUT_MIN = 10;
+    /** 퇴근을 기록한 바로 그 화면이 같은 QR을 또 읽은 것으로 보는 시간(초) */
+    static final int SAME_SCREEN_SEC = 20;
 
     private final AttendanceSiteRepository siteRepository;
     private final AttendanceScanLogRepository scanLogRepository;
@@ -218,8 +225,7 @@ public class AttendanceQrService {
             return reject(member, request, now, "OUT_OF_RANGE", distance, site.getRadiusM(), site.getAddressLabel(), time);
         }
 
-        boolean wantsCheckOut = "CHECK_OUT".equalsIgnoreCase(request.mode());
-        Recorded recorded = record(member, now, wantsCheckOut, "QR", distance, null);
+        Recorded recorded = record(member, now, request.mode(), "QR", distance, null);
         EmployeeAttendance row = recorded.row();
         log(member, now, request.latitude(), request.longitude(), request.accuracyM(), distance, recorded.result(),
                 "QR", null);
@@ -234,18 +240,32 @@ public class AttendanceQrService {
      *   <li>근무 중(마지막 구간에 퇴근 없음)이면 AUTO는 아무것도 쓰지 않고 NEED_CONFIRM_CHECK_OUT(되물은 뒤
      *       CHECK_OUT으로 다시 온다), CHECK_OUT은 그 구간의 퇴근.</li>
      *   <li>퇴근한 뒤 CHECK_OUT은 마지막 퇴근을 옮긴다(나중 값이 이긴다).</li>
-     *   <li>퇴근한 뒤 AUTO는 곧바로 새 구간을 열어 CHECK_IN(오전·오후로 나눠 일하는 운전원, 2026-12-11).
-     *       퇴근 시각을 고치는 일은 관리자가 고치기 창에서 한다.</li>
+     *   <li>퇴근한 뒤 AUTO는 새 구간을 열어 CHECK_IN(오전·오후로 나눠 일하는 운전원, 2026-12-11). 다만 퇴근한 지
+     *       30분이 안 됐으면 새 출근으로 치지 않는다(2026-12-18) — 앱의 QR 화면이 닫히는 사이 카메라가 같은 QR을
+     *       한 번 더 읽어, 퇴근한 바로 그 분에 출근이 또 생기던 문제. 쓰지 않고 NEED_CONFIRM_CHECK_OUT으로 되묻고,
+     *       그렇다고 하면 CHECK_OUT으로 와서 퇴근 시각만 옮겨진다.</li>
+     *   <li>출근하자마자(10분 안) 잘못 누른 퇴근은 다시 찍으면 퇴근을 거두고 처음 출근을 이어 간다(CHECK_IN).</li>
+     *   <li>CHECK_IN은 '다시 출근하기'를 직접 고른 것 — 퇴근한 뒤면 기다리는 시간 없이 새 구간을 연다.</li>
      * </ul>
      */
-    Recorded record(Person person, LocalDateTime now, boolean wantsCheckOut, String method, Integer distance,
-                    Long elderlyId) {
+    Recorded record(Person person, LocalDateTime now, String mode, String method, Integer distance, Long elderlyId) {
+        boolean wantsCheckOut = "CHECK_OUT".equalsIgnoreCase(mode);
+        boolean wantsCheckIn = "CHECK_IN".equalsIgnoreCase(mode);
         LocalDate today = now.toLocalDate();
         LocalTime minute = now.toLocalTime().withSecond(0).withNano(0);
         EmployeeAttendance row = rowOf(person, today);
         EmployeeAttendance.Span current = row == null ? null : row.currentSpan();
         if (current != null && current.open() && !wantsCheckOut) {
             return new Recorded("NEED_CONFIRM_CHECK_OUT", row);
+        }
+        if (current != null && !wantsCheckOut && !wantsCheckIn && leftWithin(current, minute, AFTER_OUT_GUARD_MIN)) {
+            Integer worked = current.minutes();
+            boolean mistaken = worked != null && worked < MISTAKEN_OUT_MIN && !justCheckedOut(person, now);
+            if (!mistaken) {
+                return new Recorded("NEED_CONFIRM_CHECK_OUT", row);
+            }
+            row.cancelLastCheckOut();
+            return new Recorded("CHECK_IN", attendanceRepository.save(row));
         }
         if (row == null) {
             row = newRow(person, today);
@@ -256,6 +276,20 @@ public class AttendanceQrService {
         }
         row.recordCheckOut(minute, method, distance, elderlyId);
         return new Recorded("CHECK_OUT", attendanceRepository.save(row));
+    }
+
+    /** 마지막 퇴근에서 지금까지 minutes분이 안 지났다(관리자가 뒤 시각으로 고쳐 둔 퇴근도 포함) */
+    private static boolean leftWithin(EmployeeAttendance.Span span, LocalTime now, int minutes) {
+        return span.out() != null && Duration.between(span.out(), now).toMinutes() < minutes;
+    }
+
+    /** 몇 초 전에 이 사람의 퇴근이 기록됐다 — 사람이 다시 누른 것이 아니라 같은 화면이 또 읽은 것 */
+    private boolean justCheckedOut(Person person, LocalDateTime now) {
+        return scanLogRepository.findByCompanyIdAndScannedAtGreaterThanEqualAndScannedAtLessThanOrderByScannedAtDesc(
+                        person.company().getId(), now.minusSeconds(SAME_SCREEN_SEC), now.plusSeconds(1)).stream()
+                .anyMatch(l -> "CHECK_OUT".equals(l.getResult())
+                        && Objects.equals(l.getMemberId(), person.memberId())
+                        && Objects.equals(l.getAdminUserId(), person.adminUserId()));
     }
 
     /** 지금(마지막) 구간의 출근 — 앱이 "출근은 오후 4:00였어요"처럼 보여 준다 */

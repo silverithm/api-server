@@ -169,6 +169,16 @@ public class EmployeeAttendance {
         sync();
     }
 
+    /** 마지막 구간의 퇴근을 거둔다 — 출근하자마자 잘못 누른 퇴근을 되돌려 처음 출근을 이어 간다 */
+    public void cancelLastCheckOut() {
+        materialize();
+        if (periods.isEmpty() || periods.get(periods.size() - 1).getCheckInTime() == null) {
+            return;
+        }
+        periods.get(periods.size() - 1).checkOut(null, null, null, null);
+        sync();
+    }
+
     /** 관리자가 구간을 통째로 고친다. 시각이 그대로인 칸은 방식·거리·어르신 댁을 그대로 두고, 바뀐 칸만 MANUAL */
     public void replacePeriods(List<Times> input) {
         materialize();

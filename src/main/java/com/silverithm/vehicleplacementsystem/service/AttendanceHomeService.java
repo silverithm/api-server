@@ -125,8 +125,7 @@ public class AttendanceHomeService {
             return reject(person, now, time, "OUT_OF_RANGE", best, radius, elderId, name, canRegister, lat, lng,
                     accuracy, nearest);
         }
-        boolean wantsCheckOut = request != null && "CHECK_OUT".equalsIgnoreCase(request.mode());
-        AttendanceQrService.Recorded recorded = qr.record(person, now, wantsCheckOut, "HOME", best, elderId);
+        AttendanceQrService.Recorded recorded = qr.record(person, now, request.mode(), "HOME", best, elderId);
         qr.log(person, now, lat, lng, accuracy, best, recorded.result(), "HOME", elderId);
         EmployeeAttendance row = recorded.row();
         return new HomeCheckResponse(recorded.result(), time, best, radius, elderId, name, placeOf(name),
